@@ -4,8 +4,9 @@ Turn a folder of clips plus a song into a beat-synced montage. First target: You
 Instagram Reels (9:16, ≤60 s by default). Later: full-song 16:9 videos like
 [Riding 35 Different Trains](https://www.youtube.com/watch?v=zy2Nts3Dqcw).
 
-The engine produces a strong first cut automatically. A small music-aware studio app handles the
-fine-tuning, and any timeline can be handed to Premiere Pro for finishing.
+The engine produces a strong first cut automatically, and a small music-aware studio app handles
+the fine-tuning. **Where the final export happens depends on the output** (decided 2026-12-31):
+Shorts render straight out of videofabrik, and full-song cuts go to Premiere Pro to be finished.
 
 ---
 
@@ -69,6 +70,25 @@ flowchart LR
 Every stage reads and writes JSON in `work/`, so any stage can rerun on its own. Analysis results
 are cached by content hash, so a re-plan after you add three clips analyzes only those three.
 
+### Final edit and export: split by output (decided 2026-12-31)
+
+| Output | Cut and music decisions | Finishing and export |
+|---|---|---|
+| **Shorts / Reels** | videofabrik (auto-cut, then the studio) | **videofabrik's ffmpeg renderer**, giving an MP4 ready to upload. No Premiere step |
+| **Full-song videos** | videofabrik (auto-cut, then the studio) | **Premiere Pro**: titles, color, stabilization, Media Encoder export (AMF hardware encode on Windows) |
+
+What follows from that:
+
+- The in-engine renderer only needs Shorts-grade finishing: reframing, exposure matching between
+  clips, the song mix, and later a title or caption (libass). Anything heavier is Premiere's job.
+- The Premiere handoff only has to carry what a full-song cut needs: order, source in/out, linear
+  speed, the beat and downbeat grid as sequence markers, and chapter markers. 16:9 sources in a
+  16:9 sequence need no reframing, which sidesteps the weakest part of the handoff (OTIO can't
+  carry position or scale).
+- The handoff is one-way. Settle the music-related decisions (order, timing, lengths) in the
+  studio before exporting; once the cut is in Premiere, changes don't flow back. Premiere 26.2+ can
+  export OTIO, so reading Premiere-side cut changes back is a possible later addition.
+
 ### The timeline is beat-indexed
 
 `timeline.json` (see `src/videofabrik/timeline/model.py`) positions every segment by **beat index**
@@ -103,6 +123,25 @@ handoff**, not through MCP:
   survive, which is fine: finishing those is what Premiere is for.
 - MCP stays a Phase 4 option, for automating "import, set sequence settings, queue in Media
   Encoder". Installing it changes the Windows Premiere install, so that waits for your OK.
+
+### Hardware: fw13 now, megamule as an optional GPU worker later
+
+- **fw13 (this laptop: Windows 11 + WSL Fedora, Ryzen AI 9 HX 370, 24 threads)** stays the edit
+  station. The engine, the studio and Premiere all run here and read the same `C:` clips with no
+  copying. That is enough for Shorts: proxies for the 18-clip test set take minutes, and a Short
+  renders in under a minute. No reboot into Ubuntu: Premiere needs Windows, and native Linux would
+  add only modest gains (890M hardware decode, faster file I/O). WSL gets about half the RAM by
+  default (15 GB); raise `memory=` in `%UserProfile%\.wslconfig` for big projects.
+- **megamule (Ubuntu, Radeon 7900 XTX with 24 GB, mature ROCm support)** is where GPU-heavy
+  *quality* features would run: AI upscaling of 9:16 crops from 1080p sources, RIFE frame
+  interpolation for smooth speed changes, VAAPI decode for month-long trip projects, and a local
+  vision model that describes every shot (search, hero-shot picking, dedupe). It's a busy work box
+  (llama.cpp models, the AEM 6.5 author, picard runs), so these stay **optional overnight batch
+  jobs**, and no Short depends on them. Every stage is already a CLI command working on files in the
+  project's work dir, so a remote run means rsync the project, `ssh megamule vf <stage>`, rsync
+  back. Content-hash caches keep it incremental.
+- **baymax (Ubuntu, 64 GB RAM, 2 TB)** could hold media for big full-song projects, but it's the
+  main work machine and fw13 still has ~900 GB free, so it isn't in the plan for now.
 
 ### Video engine: ffmpeg 8.1 (static build), called directly
 
@@ -269,13 +308,15 @@ chronological story order falls straight out of the metadata.
 
 - **Phase 0 (done)**: repo, toolchain (`vf doctor` all green), music analysis, the reference-edit study on two edits, and the timeline model with tests.
 - **Phase 1: first Short from your clips, via the CLI.** Covers ingest and proxies, clip analysis,
-  song-window picking, the planner (`story` and `hype`), 1080×1920 render, and OTIO/XML export with
-  beat markers. I test the Premiere import on your 2027 install.
-- **Phase 2: Studio.** The web app described above, for fine-tuning and re-rendering.
-- **Phase 3: full-song mode.** Section detection, chronological or location chapters, optional
-  dissolves at section changes, 16:9/4K output.
-- **Phase 4: extras.** SigLIP dedupe and search, auto-reframe tracking, vid.stab on shaky clips,
-  titles and captions (libass), and optional Premiere MCP automation.
+  song-window picking, the planner (`story` and `hype`), and the 1080×1920 final render. Also an
+  early OTIO/FCP7 XML export, tested on your Premiere 2027 install, to de-risk Phase 3.
+- **Phase 2: Studio.** The web app described above, for fine-tuning and re-rendering Shorts.
+- **Phase 3: full-song mode with Premiere finishing.** Section detection, chronological or location
+  chapters, 16:9 cuts, and a solid Premiere handoff (beat, downbeat and chapter markers, linear
+  speed, media paths that resolve on Windows).
+- **Phase 4: extras.** megamule GPU batch jobs (AI upscaling of crops, RIFE, VLM shot tagging),
+  SigLIP dedupe and search, vid.stab on shaky clips, titles and captions (libass) for Shorts, and
+  optional Premiere MCP automation.
 
 ## 8. Open questions
 
