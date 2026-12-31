@@ -15,8 +15,9 @@ class FFmpegError(RuntimeError):
     pass
 
 
-def run(args: list[str], *, capture: bool = False) -> subprocess.CompletedProcess[bytes]:
-    cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", *args]
+def run(args: list[str], *, capture: bool = False, loglevel: str = "error") -> subprocess.CompletedProcess[bytes]:
+    """loglevel "info" when a filter reports through the log (loudnorm, ebur128, showinfo)."""
+    cmd = [ffmpeg_bin(), "-hide_banner", "-nostdin", "-nostats", "-loglevel", loglevel, *args]
     proc = subprocess.run(cmd, capture_output=True, check=False)
     if proc.returncode != 0:
         raise FFmpegError(f"ffmpeg failed ({proc.returncode}): {' '.join(cmd)}\n{proc.stderr.decode()[-2000:]}")

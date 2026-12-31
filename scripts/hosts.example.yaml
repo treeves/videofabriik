@@ -1,0 +1,16 @@
+# Copy to ~/.config/videofabriik/hosts.yaml. Used by `vf job push|remote|pull <job> <host>`.
+baymax:
+  ssh: baymax                        # tailnet name or user@host
+  repo: ~/git/treeves/videofabriik
+  home: ~/videofabriik-jobs
+  nice: 10
+  jobs: 2                            # 6-core laptop chip: two chunk renders at a time
+  threads: 6
+megamule:
+  ssh: megamule
+  repo: /opt/backup/git/treeves/videofabriik   # keep off the failing /opt/aem SSD
+  home: /opt/backup/videofabriik-jobs
+  nice: 19                           # picard owns the CPU; renders take what is idle
+  jobs: 2
+  threads: 6
+  hwaccel: vaapi                     # 7900 XTX decodes the 4K GoPro files

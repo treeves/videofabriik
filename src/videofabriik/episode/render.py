@@ -69,6 +69,17 @@ def encoder_args(cfg: EncodeCfg, fps: int) -> list[str]:
     return ["-c:v", "libx264", "-preset", cfg.preset, "-crf", str(cfg.crf), "-profile:v", "high", *common]
 
 
+def bg_filter(show, W: int, H: int) -> str:
+    """Scale-to-cover plus the show's background zoom and framing, as an ffmpeg filter chain."""
+    b = show.background
+    z = max(1.0, b.zoom)
+    Wz, Hz = int(round(W * z / 2) * 2), int(round(H * z / 2) * 2)
+    tx = min(1.0, max(0.0, (b.cx * z - 0.5) / (z - 1))) if z > 1 else 0.5
+    ty = min(1.0, max(0.0, (b.cy * z - 0.5) / (z - 1))) if z > 1 else 0.5
+    return (f"scale={Wz}:{Hz}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={W}:{H}:(iw-{W})*{tx:.4f}:(ih-{H})*{ty:.4f},setsar=1")
+
+
 def _between(spans: list[tuple[float, float]]) -> str:
     return "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
 
@@ -88,6 +99,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
     d = ch.frames / F
     o0, o1 = ch.o0, ch.o0 + d
     hw = ["-hwaccel", "vaapi"] if cfg.hwaccel == "vaapi" else []
+    hw += ["-threads", str(cfg.threads)] if cfg.threads else []
     inputs: list[list[str]] = []
     graph: list[str] = []
 
@@ -102,8 +114,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
     t = sync.results[bg_id].to_rec(ch.m0)
     pad = max(0.0, -t)
     k = add_input([*hw, "-ss", f"{max(0.0, t):.3f}", "-t", f"{d + 0.5:.3f}", *input_args(concat_list(ep, rec))])
-    graph.append(f"[{k}:v]fps={F},scale={W}:{H}:force_original_aspect_ratio=increase:flags=lanczos,crop={W}:{H},"
-                 f"setsar=1,setpts=PTS-STARTPTS+{pad:.3f}/TB,tpad=start_duration={pad:.3f}:stop_mode=clone:"
+    graph.append(f"[{k}:v]fps={F},{bg_filter(ep.show, W, H)},setpts=PTS-STARTPTS+{pad:.3f}/TB,tpad=start_duration={pad:.3f}:stop_mode=clone:"
                  f"stop_duration={d:.3f},trim=duration={d:.4f},format=yuv420p[b0]")
     cur, n = "b0", 0
 
@@ -183,8 +194,7 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     if f"{o.id}.shadow" in gfx:
         sp = int(gfx[f"{o.id}.shadow_pad"])
         k = add_input(["-loop", "1", "-framerate", str(F), "-t", f"{d:.3f}", "-i", gfx[f"{o.id}.shadow"]])
-        fade = f"fade=t=in:st={s:.3f}:d={D:.2f}:alpha=1,fade=t=out:st={e - D:.3f}:d={D:.2f}:alpha=1"
-        graph.append(f"[{k}:v]format=rgba,{fade}[sh_{o.id}]")
+        graph.append(f"[{k}:v]format=rgba{_fades(s, e, d, D)}[sh_{o.id}]")
         nxt = step()
         graph.append(f"[{cur}][sh_{o.id}]overlay={o.x - sp + 12}:{o.y - sp + 16}:enable='between(t,{vis0:.3f},"
                      f"{vis1:.3f})'[{nxt}]")
@@ -202,10 +212,9 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     if o.transition == "cut":
         fades = ""
     elif o.kind == "logo":
-        fades = f",fade=t=in:st={s:.3f}:d=0.6:alpha=1,colorchannelmixer=aa={0.85:.2f}"
+        fades = _fades(s, 1e9, d, 0.6) + f",colorchannelmixer=aa={o.opacity:.2f}"
     else:
-        fd = 0.10 if o.transition == "glitch" else 0.3
-        fades = f",fade=t=in:st={s:.3f}:d={fd:.2f}:alpha=1,fade=t=out:st={e - fd:.3f}:d={fd:.2f}:alpha=1"
+        fades = _fades(s, e, d, 0.10 if o.transition == "glitch" else 0.3)
     glitch = ""
     xexpr = str(o.x)
     if o.transition == "glitch":
@@ -220,6 +229,16 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     pos = "0:0" if o.kind == "title" else f"x='{xexpr}':y={o.y}"
     graph.append(f"[{cur}][ov_{o.id}]overlay={pos}:eof_action=pass:enable='between(t,{vis0:.3f},{vis1:.3f})'[{nxt}]")
     return nxt
+
+
+def _fades(s: float, e: float, d: float, fd: float) -> str:
+    """Alpha fade in at s and out at e, only where those moments fall inside this chunk."""
+    out = ""
+    if 0 <= s < d:
+        out += f",fade=t=in:st={s:.3f}:d={fd:.2f}:alpha=1"
+    if 0 < e - fd < d:
+        out += f",fade=t=out:st={e - fd:.3f}:d={fd:.2f}:alpha=1"
+    return out
 
 
 def _run(cmd: list[str], log_path: Path) -> tuple[bool, str]:
@@ -259,6 +278,10 @@ def render_intro(ep: Episode, cfg: EncodeCfg) -> Path | None:
 
 def render(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: dict[str, str], audio: Path,
            out_path: Path, cfg: EncodeCfg, jobs: int = 0, log=print) -> Path:
+    cores = os.cpu_count() or 4
+    jobs = jobs or max(1, cores // 8)
+    if not cfg.threads:   # split the machine between parallel chunks instead of oversubscribing it
+        cfg = cfg.model_copy(update={"threads": max(2, cores // jobs)})
     cdir = ep.work / "chunks"
     cdir.mkdir(exist_ok=True)
     (ep.work / "captions").mkdir(exist_ok=True)
@@ -268,14 +291,15 @@ def render(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: dict[str,
     for ch in plan_chunks:
         tmp = cdir / f"chunk{ch.index:04d}.mp4"
         cmd = chunk_command(ep, media, sync, plan, gfx, ch, tmp, cfg)
-        key = hashlib.sha1(json.dumps(cmd[:-1]).encode()).hexdigest()[:12]
+        # thread counts differ between hosts but not in what the chunk shows: leave them out of the key
+        stable = [a for i, a in enumerate(cmd[:-1]) if a != "-threads" and (i == 0 or cmd[i - 1] != "-threads")]
+        key = hashlib.sha1(json.dumps(stable).encode()).hexdigest()[:12]
         final = cdir / f"chunk{ch.index:04d}-{key}.mp4"
         files.append(final)
         if not final.is_file():
             cmd[-1] = str(tmp)
             todo.append((ch, cmd, tmp, final))
-    jobs = jobs or max(1, (os.cpu_count() or 4) // 6)
-    log(f"  {len(plan_chunks)} chunks, {len(todo)} to render, {jobs} at a time")
+    log(f"  {len(plan_chunks)} chunks, {len(todo)} to render, {jobs} at a time, {cfg.threads} threads each")
     t0, done, failed = time.time(), 0, []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         futs = {pool.submit(_run, cmd, cdir / f"chunk{ch.index:04d}.err.txt"): (ch, tmp, final)

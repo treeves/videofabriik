@@ -56,6 +56,15 @@ class Pip(BaseModel):
     face_lift: float = 0.35
 
 
+class Background(BaseModel):
+    """How the background camera fills the frame: zoom > 1 crops in (hide a handlebar, a mount),
+    cx/cy pick which part stays (0.5 = centre; cx 0.6 keeps more of the right side)."""
+
+    zoom: float = 1.0
+    cx: float = 0.5
+    cy: float = 0.5
+
+
 class IntroSfx(BaseModel):
     file: str
     at: float = 0.0
@@ -144,6 +153,7 @@ class Show(BaseModel):
     channel: str = ""
     people: dict[str, Person] = Field(default_factory=dict)
     canvas: Canvas = Canvas()
+    background: Background = Background()
     pip: Pip = Pip()
     intro: Intro | None = None
     outro: Intro | None = None
@@ -236,6 +246,19 @@ class Sources(BaseModel):
     audio: str | None = None
 
 
+class Fetch(BaseModel):
+    """Pull the footage from cloud storage before anything else (rclone remote:path).
+
+    fetch:
+      sources: "onedrive:_video/2026-09-06 Update from the Forest/sources"
+      grabs: "onedrive:_video/2026-09-06 Update from the Forest/grabs"
+    """
+
+    sources: str | None = None
+    grabs: str | None = None
+    include: list[str] = Field(default_factory=list)   # rclone --include patterns, e.g. ["*.MP4", "*.m4a"]
+
+
 class Trim(BaseModel):
     start: Anchor = "auto"     # auto = just before the first word
     end: Anchor = "auto"       # auto = just after the last word
@@ -251,6 +274,7 @@ class Job(BaseModel):
     status: Literal["draft", "ready"] = "draft"
     hosts: list[str] = Field(default_factory=lambda: ["tad"])
     sources: Sources = Sources()
+    fetch: Fetch = Fetch()
     trim: Trim = Trim()
     pace: Literal["raw", "natural", "tight"] = "natural"
     lower_thirds: list[LowerThird] | None = None
@@ -264,15 +288,16 @@ class Job(BaseModel):
     ai: dict | None = None
     output: dict | None = None
     pip: dict | None = None
+    background: dict | None = None
     transcribe: dict | None = None
     title_card: dict | bool | None = None
     glossary: list[str] = Field(default_factory=list)
     fixes: dict[str, str] = Field(default_factory=dict)
 
-    @field_validator("episode", mode="before")
+    @field_validator("date", mode="before")
     @classmethod
-    def _ep(cls, v):
-        return v
+    def _date(cls, v):
+        return None if v is None else str(v)   # YAML reads 2026-09-06 as a date
 
 
 def vf_home() -> Path:
@@ -359,7 +384,7 @@ def load_episode(job_dir: str | Path) -> Episode:
     job = Job.model_validate(yaml.safe_load(jf.read_text()) or {})
     show = load_show(job.show)
     root = show.root
-    for key in ("captions", "music", "audio", "ai", "output", "pip", "transcribe"):
+    for key in ("captions", "music", "audio", "ai", "output", "pip", "transcribe", "background"):
         setattr(show, key, _merge(getattr(show, key), getattr(job, key)))
     if job.title_card is False:
         show.title_card = None

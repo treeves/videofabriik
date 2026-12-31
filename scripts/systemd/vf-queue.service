@@ -1,0 +1,14 @@
+# User service: run every `status: ready` episode job under $VF_HOME/jobs, politely.
+# Install:  cp scripts/systemd/vf-queue.* ~/.config/systemd/user/ && systemctl --user daemon-reload
+#           systemctl --user enable --now vf-queue.timer
+#           loginctl enable-linger $USER   # so it runs without an open session
+[Unit]
+Description=videofabriik episode queue
+
+[Service]
+Type=oneshot
+Environment=VF_HOME=%h/videofabriik-jobs
+WorkingDirectory=%h/git/treeves/videofabriik
+ExecStart=/bin/bash -lc 'exec uv run vf job queue --nice 15'
+Nice=15
+IOSchedulingClass=idle

@@ -89,6 +89,7 @@ class Overlay(BaseModel):
     shadow: bool = True
     src_in: float = 0.0
     audio: bool = False
+    opacity: float = 1.0
     label: str = ""
     lines: list[str] = []         # text for cards / titles / lower thirds
 
@@ -398,7 +399,8 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
             x = m if "left" in lb.corner else W - w - m
             y = m if "top" in lb.corner else H - h - m
             ov.append(Overlay(id="logo", kind="logo", src=str(path), out0=body_start + lb.start, out1=body_end,
-                              x=x, y=y, w=w, h=h, z=50, transition="fade", shadow=False, label="logo bug"))
+                              x=x, y=y, w=w, h=h, z=50, transition="fade", shadow=False, opacity=lb.opacity,
+                              label="logo bug"))
         else:
             warnings.append(f"logo bug not found: {path}")
 

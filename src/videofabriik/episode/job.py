@@ -32,8 +32,8 @@ from .spec import Episode, load_episode
 from .sync import Sync, sync
 from .transcribe import Transcript, apply_fixes, transcribe, write_markdown
 
-STAGES = ["discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 1, "graphics": 1, "audio": 1,
+STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 2, "graphics": 1, "audio": 1,
            "render": 1, "deliver": 1}
 
 
@@ -140,6 +140,21 @@ class Runner:
 
     # ---------------------------------------------------------------- stages
     # Each stage, called with plan_only=True, returns (key, outputs) without doing work.
+
+    def stage_fetch(self, plan_only: bool):
+        """rclone copy from the job's `fetch:` remotes into sources/ and grabs/ (no-op without them)."""
+        f = self.ep.job.fetch
+        key = _h(VERSION["fetch"], f.model_dump())
+        marker = self.ep.work / "fetched.json"
+        if plan_only:
+            return key, [marker] if (f.sources or f.grabs) else []
+        from .fetch import rclone_copy
+
+        got = {}
+        for remote, dest in [(f.sources, self.ep.sources_dir), (f.grabs, self.ep.grabs_dir)]:
+            if remote:
+                got[remote] = rclone_copy(remote, dest, f.include, log=lambda m: self.log(m))
+        marker.write_text(json.dumps(got, indent=1))
 
     def stage_discover(self, plan_only: bool):
         ep = self.ep
@@ -252,7 +267,8 @@ class Runner:
 
     def stage_graphics(self, plan_only: bool):
         ep = self.ep
-        key = _h(VERSION["graphics"], self.keys["plan"], ep.show.fonts, ep.show.colors, ep.show.pip.model_dump())
+        key = _h(VERSION["graphics"], self.keys["plan"], ep.show.fonts, ep.show.colors, ep.show.pip.model_dump(),
+                 ep.show.background.model_dump())
         out = ep.work / "gfx.json"
         if plan_only:
             return key, [out]
@@ -281,8 +297,10 @@ class Runner:
                 if m is not None:
                     rt = sy.results[media.pov].to_rec(m)
                     try:
+                        from .render import bg_filter
+
                         proc = ffmpeg.run(["-ss", f"{max(0, rt):.2f}", "-i", rec.files[0], "-frames:v", "1",
-                                           "-vf", f"scale={plan.width}:{plan.height}", "-f", "image2pipe",
+                                           "-vf", bg_filter(self.ep.show, plan.width, plan.height), "-f", "image2pipe",
                                            "-c:v", "png", "-"], capture=True)
                         import io
 

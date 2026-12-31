@@ -26,7 +26,7 @@ CHAINS = {
 
 def measure_lufs(path: Path | str, extra: list[str] | None = None) -> float:
     proc = ffmpeg.run([*(extra or ["-i", str(path)]), "-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"],
-                      capture=True)
+                      capture=True, loglevel="info")
     m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr.decode())
     return float(json.loads(m.group(0))["input_i"]) if m else -23.0
 
@@ -129,7 +129,7 @@ def mix(ep: Episode, media: Media, plan: EditPlan, log=print) -> Path:
     tgt = show.audio.target_lufs
     pre = str(ep.work / "audio" / "premix.wav")
     proc = ffmpeg.run(["-i", pre, "-af", f"loudnorm=I={tgt}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
-                      capture=True)
+                      capture=True, loglevel="info")
     m = json.loads(re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr.decode()).group(0))
     ln = (f"loudnorm=I={tgt}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
           f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
