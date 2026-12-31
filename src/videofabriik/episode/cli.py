@@ -30,15 +30,21 @@ def _job_dirs() -> list[Path]:
 
 
 @job_app.command("new")
-def job_new(name: str, show: str = "update-from-the-forest", episode: str = "", title: str = "") -> None:
+def job_new(
+    name: str, show: str = "update-from-the-forest", episode: str = "", title: str = "",
+    fetch: Annotated[str, typer.Option(help="rclone remote:path of the footage, e.g. "
+                                             "'onedrive:_video/2026-12-30 Update from the Forest/sources'")] = "",
+) -> None:
     """Make jobs/<name>/ with sources/, grabs/ and a job.yaml to fill in."""
     d = vf_home() / "jobs" / name
     if (d / "job.yaml").exists():
         raise typer.BadParameter(f"{d}/job.yaml already exists")
     (d / "sources").mkdir(parents=True, exist_ok=True)
     (d / "grabs").mkdir(exist_ok=True)
-    (d / "job.yaml").write_text(JOB_TEMPLATE.format(show=show, episode=episode or "null", title=title,
-                                                    date=date.today().isoformat()))
+    text = JOB_TEMPLATE.format(show=show, episode=episode or "null", title=title, date=date.today().isoformat())
+    if fetch:
+        text = text.replace("pace: natural", f'fetch:\n  sources: "{fetch}"\n\npace: natural', 1)
+    (d / "job.yaml").write_text(text)
     console.print(f"[green]created[/] {d}\n  1. copy camera files + the lav recording into sources/\n"
                   f"  2. vf job transcript {name}   (then read out/transcript.md to place grabs)\n"
                   f"  3. fill in job.yaml, run vf job check {name}, set status: ready\n"
@@ -152,16 +158,29 @@ def job_queue(
     jobs: Jobs = 0, threads: Threads = 0, nice: Nice = 10,
     hwaccel: str = "none",
 ) -> None:
-    """Run every job marked `status: ready` that has not delivered yet, oldest first. For cron/systemd."""
+    """Run every job marked `status: ready` that has not delivered yet, oldest first. For cron/systemd.
+
+    Draft jobs with footage (or a fetch:) get as far as the transcript, so out/transcript.md is waiting
+    for you to place grabs; they render once you set status: ready."""
     from .job import JobError, Runner, nice_self
 
     nice_self(nice)
     while True:
         for d in _job_dirs():
             data = yaml.safe_load((d / "job.yaml").read_text()) or {}
-            if data.get("status") != "ready" or (d / "work" / ".lock").is_file():
+            if (d / "work" / ".lock").is_file():
                 continue
             st = d / "work" / "state.json"
+            if data.get("status") != "ready":
+                has_media = any((d / "sources").glob("*")) or (data.get("fetch") or {}).get("sources")
+                done = st.is_file() and "transcribe" in json.loads(st.read_text())
+                if has_media and not done:
+                    console.print(f"[bold]queue:[/] {d.name} (draft: transcript only)")
+                    try:
+                        Runner(d, jobs=jobs, threads=threads, echo=console.print).run(until="transcribe")
+                    except Exception as e:  # noqa: BLE001
+                        console.print(f"[red]queue: {d.name} failed:[/] {e}")
+                continue
             delivered = st.is_file() and "deliver" in json.loads(st.read_text())
             if delivered and (d / "job.yaml").stat().st_mtime < st.stat().st_mtime:
                 continue   # delivered, and job.yaml has not changed since
@@ -176,11 +195,12 @@ def job_queue(
 
 
 @job_app.command("push")
-def job_push(job: str, host: str, run: bool = True, with_work: bool = False) -> None:
+def job_push(job: str, host: str, run: bool = True, with_work: bool = False,
+             until: Annotated[str, typer.Option(help="stop the remote run after this stage")] = "deliver") -> None:
     """Copy a job (and its show) to another machine over SSH, and start it there in the background."""
     from .remote import push
 
-    push(load_episode(job), host, run=run, with_work=with_work, log=console.print)
+    push(load_episode(job), host, run=run, with_work=with_work, until=until, log=console.print)
 
 
 @job_app.command("pull")

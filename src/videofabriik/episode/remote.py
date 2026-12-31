@@ -62,7 +62,8 @@ def _remote_path(h: Host, *parts: str) -> str:
     return "/".join([home.rstrip("/"), *parts])
 
 
-def push(ep: Episode, host: str, run: bool = True, with_work: bool = False, log=print) -> None:
+def push(ep: Episode, host: str, run: bool = True, with_work: bool = False, until: str = "deliver",
+         log=print) -> None:
     h = host_cfg(host)
     _ssh(h, f"mkdir -p {shlex.quote(_remote_path(h, 'jobs'))} {shlex.quote(_remote_path(h, 'shows'))}")
     show_dir = ep.show.root
@@ -75,12 +76,13 @@ def push(ep: Episode, host: str, run: bool = True, with_work: bool = False, log=
         excl.append("grabs/")
     _rsync(f"{ep.dir}/", f"{h.ssh}:{_remote_path(h, 'jobs', ep.slug)}/", excl, log)
     if run:
-        start(ep, host, log=log)
+        start(ep, host, until=until, log=log)
 
 
-def start(ep: Episode, host: str, log=print) -> None:
+def start(ep: Episode, host: str, until: str = "deliver", log=print) -> None:
     h = host_cfg(host)
-    args = f"job run {shlex.quote(ep.slug)} --nice {h.nice} --jobs {h.jobs} --threads {h.threads} --hwaccel {h.hwaccel}"
+    args = (f"job run {shlex.quote(ep.slug)} --until {until} --nice {h.nice} --jobs {h.jobs} "
+            f"--threads {h.threads} --hwaccel {h.hwaccel}")
     home = h.home
     inner = (f"cd {h.repo} && export VF_HOME={home} PATH=$HOME/.local/bin:$PATH && "
              f"(git pull --ff-only -q || true) && uv sync -q --all-extras && uv run vf {args}")
