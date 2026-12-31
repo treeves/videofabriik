@@ -4,9 +4,9 @@ Beat-synced video montages from a folder of clips and a song. Output targets are
 Instagram Reels (9:16), and full-song 16:9 videos. You fine-tune in a small browser studio, and any
 timeline can go to Premiere Pro via OpenTimelineIO / FCP7 XML.
 
-**Status: Phase 1 in progress.** Done: the toolchain, music analysis, the reference-edit study, the
-timeline model, ingest with proxies, and clip analysis (shots, quality, motion, people, 9:16 crop
-path). Next: the planner, the Shorts renderer, and the OTIO/XML export. See
+**Status: Phase 1 mostly done.** You can go from a folder of clips and a song (or a generated one)
+to a rendered, beat-synced vertical Short: `ingest`, `analyze-clips`, `plan`, `render`. Next: the
+OTIO/XML export for Premiere, then the browser studio. See
 [docs/DESIGN.md](docs/DESIGN.md) for the architecture, tool choices and roadmap.
 
 ## Setup (WSL / Linux)
@@ -27,6 +27,8 @@ uv run vf study-reference edit.mp4 [--audio a]  # how an existing edit's cuts si
 uv run vf ingest work/<project>                 # catalog work/<project>/clips + 540p all-intra proxies
 uv run vf analyze-clips work/<project>          # per-clip quality/motion/people curves + review/clips.jpg
 uv run vf gen-music work/<project>/music --style electroswing --seeds 1,2,3   # AI soundtrack (see below)
+uv run vf plan work/<project> song.wav --bars 16  # auto-cut onto the beat grid -> work/<project>/timeline.json
+uv run vf render work/<project>                  # -> work/<project>/renders/short_<time>.mp4 (1080x1920)
 ```
 
 ### Generated soundtracks (optional)

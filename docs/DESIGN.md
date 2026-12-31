@@ -333,9 +333,11 @@ chronological story order falls straight out of the metadata.
 ## 7. Roadmap
 
 - **Phase 0 (done)**: repo, toolchain (`vf doctor` all green), music analysis, the reference-edit study on two edits, and the timeline model with tests.
-- **Phase 1: first Short from your clips, via the CLI.** Covers ingest and proxies, clip analysis,
-  song-window picking, the planner (`story` and `hype`), and the 1080×1920 final render. Also an
-  early OTIO/FCP7 XML export, tested on your Premiere 2027 install, to de-risk Phase 3.
+- **Phase 1: first Short from your clips, via the CLI.** *Mostly done (2026-12-31):* ingest and
+  proxies, clip analysis, song-window picking, the planner (`story` and `hype`), the 1080×1920
+  renderer, and generated soundtracks (`vf gen-music`). The first Short from test-project-1 has
+  13/13 cuts on their planned frames, all within ±33 ms of a beat. *Left:* the OTIO/FCP7 XML
+  export, tested on your Premiere 2027 install to de-risk Phase 3.
 - **Phase 2: Studio.** The web app described above, for fine-tuning and re-rendering Shorts.
 - **Phase 3: full-song mode with Premiere finishing.** Section detection, chronological or location
   chapters, 16:9 cuts, and a solid Premiere handoff (beat, downbeat and chapter markers, linear
