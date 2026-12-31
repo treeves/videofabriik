@@ -275,3 +275,25 @@ glitches. The delivered file: 4.07 GB at 43.5 Mb/s (CRF 22), audio and video bot
 Lessons that are now defaults: thread every scale filter (single-threaded swscale cost 5x), x264
 `veryfast` (13x quicker than `medium` at the same size on this footage), one chunk at a time
 (parallel chunks oversubscribe), a limiter after loudnorm (AAC adds peaks).
+
+### AI check on Ep20 (2026-12-31, grok-4.7 through the Cursor pool, on baymax)
+
+`2026-09-06-ep20-ai` has no title and seven grabs described only in words. Grok's placements against
+the published cut, on the output clock:
+
+| grab | published | Grok |
+|---|---|---|
+| sunset (new home) | 0:27 | 0:26 |
+| robots ("ordering the clankers around") | 2:47 | 2:45 |
+| DA editor screenshot | 4:35 | 4:34 |
+| checks panel screenshot (never mentioned) | 4:52 | 5:41 |
+| chat-harness screen recording | 6:09 | 6:08 |
+| adaptTo() audience (moved off the card it landed on) | 9:40 | 9:39 |
+| Berlin ride | 9:58 | 9:52 |
+
+The first version saw only Whisper's ~30 s segments and missed three grabs by 15-21 s; sentence-level
+times fixed that. On-screen title: "AEM GDC / Experience Workspace / adaptTo() / Munich" (published:
+"Experience Workspace / adaptTo() / DC & Munich UG's"). Packaging came back in the house format (a
+short lead and a "Discussing:" list with all four links on the right bullets, about 550 characters)
+with chapters from 0:00 and titles like "AEM GDC in DC, Experience Workspace & Munich! (from a Florida
+bike ride)". Each call takes 30-75 s; two per episode.
