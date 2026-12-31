@@ -14,6 +14,7 @@ from . import config
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="videofabriik: beat-synced montages")
 console = Console()
+config.load_env()
 
 
 @app.command()

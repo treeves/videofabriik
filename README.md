@@ -45,6 +45,8 @@ ant auth login        # Claude; or set ANTHROPIC_API_KEY. ant CLI: https://platf
 export XAI_API_KEY=…  # Grok; create a key at https://console.x.ai
 ```
 
+Keys can also go in a `.env` file at the repo root (gitignored), e.g. `XAI_API_KEY=…`.
+
 Without a storyboard or shot list, `vf plan` still works on its own scores.
 
 ### Generated soundtracks (optional)

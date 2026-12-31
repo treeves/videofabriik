@@ -10,6 +10,13 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def load_env() -> None:
+    """Read <repo>/.env (gitignored) for keys like XAI_API_KEY; real environment variables win."""
+    from dotenv import load_dotenv
+
+    load_dotenv(REPO_ROOT / ".env", override=False)
+
+
 @cache
 def ffmpeg_bin() -> str:
     return _resolve_tool("ffmpeg")

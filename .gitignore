@@ -37,3 +37,6 @@ web/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local secrets (XAI_API_KEY, ANTHROPIC_API_KEY): never committed
+.env

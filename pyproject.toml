@@ -26,6 +26,7 @@ dependencies = [
     "transnetv2-pytorch>=1.0.5",
     "anthropic>=2.25.0",
     "xai-sdk>=1.21.0",
+    "python-dotenv>=1.2.5",
 ]
 
 [project.optional-dependencies]
