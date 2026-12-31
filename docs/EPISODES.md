@@ -185,3 +185,30 @@ as a corner bug; the "UPDATE FROM THE FOREST / EP n: ..." title bottom left; "TA
 PRINCIPAL ARCHITECT" under the face window; grabs and photos cut in with glitch transitions;
 "SL CLEAN STRAIGHT HDR" on the face camera (approximated by the face lift). Toko MOGRT
 animations are not reproduced; the glitch in/out is ffmpeg's (RGB split, jitter, noise).
+
+## Proof run: Ep20 rebuilt on baymax (2026-12-31)
+
+The 2026-09-06 footage (GoPro HERO9 4K POV `GH010534.MP4`, the face camera `GX010535(1).MP4`, the
+lav `Update from forest - audio.m4a`) was copied to baymax over the tailnet (6.6 GB in 3:47) and the
+job ran there end to end with `vf job push`. The cut-ins were stand-ins cut from the published
+master and placed at the moments the published cut used them, mostly by phrase.
+
+| stage | baymax (Ryzen 5 PRO 5650U, 6c/12t) |
+|---|---|
+| discover | 28 s (POV and face told apart by person size: 0.00 vs 0.80 of the frame) |
+| sync | 3 s (POV +20.971 s, -70 ppm; face +25.785 s, +3.8 ppm; same values as on fw13) |
+| transcribe | 306 s for 13.8 min (large-v3-turbo, batched, 6 threads) |
+| plan, graphics, audio | 95 s |
+| render | 21 min (12.5 min of 1440p, 16 fps, one chunk at a time) |
+| deliver | ~1-2 min |
+
+Total about 31 minutes of machine time for a 12.5-minute episode, with nobody touching it. The
+result matches the published Ep20's structure: glitch intro, title card, lower third, rough-edged
+face PiP over the ride, every cut-in at its moment, the music bed in and out. Differences from the
+published cut: `pace: natural` removed 25 s of pauses (the published cut kept the take whole); the
+POV in the published cut was a little more zoomed; Toko MOGRT animations are replaced by ffmpeg
+glitches. Audio and video lengths match to the millisecond; loudness lands on -14.0 LUFS.
+
+Lessons that are now defaults: thread every scale filter (single-threaded swscale cost 5x), x264
+`veryfast` (13x quicker than `medium` at the same size on this footage), one chunk at a time
+(parallel chunks oversubscribe), a limiter after loudnorm (AAC adds peaks).
