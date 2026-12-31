@@ -60,10 +60,16 @@ def pick_window(music: MusicAnalysis, bars: int) -> int:
     energy = np.asarray(music.beat_energy)
     onset = np.asarray(music.beat_onset)
     n = bars * music.beats_per_bar
+    # beat intervals >15% off the median are tracker glitches (e.g. double-time in an intro);
+    # never put a window, and so a cut grid, over them
+    ibi = np.diff(beats)
+    irregular = np.abs(ibi - np.median(ibi)) / np.median(ibi) > 0.15
     best, best_score = None, -math.inf
     for k, b0 in enumerate(downbeat_indices(music)):
         if b0 + n >= len(beats):
             break
+        if irregular[b0 : b0 + n].any():
+            continue
         score = energy[b0 : b0 + n].mean() + 0.3 * onset[b0] + (0.15 if k % 4 == 0 else 0.0)
         if score > best_score:
             best, best_score = int(b0), score

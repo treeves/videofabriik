@@ -168,23 +168,24 @@ handoff**, not through MCP:
 - **Not used**: madmom (its PyPI release is stuck on Python <3.10), allin1 (heavy deps:
   NATTEN plus madmom from git; worth revisiting for full-song structure), essentia (AGPL).
 
-### Soundtracks: ACE-Step 1.5 for generated music (optional)
+### Soundtracks: your own Suno tracks first, ACE-Step 1.5 as a local fallback
 
-When there's no licensed song, `vf gen-music` generates an instrumental with
-[ACE-Step 1.5](https://github.com/ACE-Music/ACE-Step-1.5).
-
-- **License:** MIT, and its model card says generated music may be used commercially. That makes
-  the output usable in Arbory work videos, not just family ones.
-- **Isolation:** it runs in its own environment under `tools/ace-step`, because its PyTorch pins
-  differ from ours, and is called as a subprocess.
-- **Controls:** genre/instrument caption, BPM, key, duration, seed.
-- **Rejected:** MusicGen (weights are CC-BY-NC), Tencent SongGeneration (non-commercial), and
-  Stable Audio Open (47 s cap, mostly loops and effects, disputed commercial terms).
-- **Prompting:** built-in styles describe a genre (for example electro swing) rather than naming a
-  song or artist. Each track's `.json` sidecar records model, license, prompt and seed as
-  provenance.
-- **Speed:** CPU works but is slow; megamule's 7900 XTX (ROCm is supported upstream) would make it
-  near-instant.
+- **Primary: tracks you make in Suno.** ACE-Step's electro swing (below) wasn't good enough, so
+  from 2026-12-31 you create the song in Suno and download it from your account (WAV where your
+  plan allows, otherwise MP3) into `work/<project>/music/`.
+  - Suno blocks anonymous audio downloads (the share page's `audio_url` points at
+    `/api/forbidden`), and videofabriik doesn't work around that.
+  - Each track gets a `.json` provenance sidecar: share URL, title, Suno style tags, model and
+    creation date.
+  - Commercial use of Suno songs depends on the Suno plan they were made on, which matters for
+    Arbory work videos.
+- **Fallback: `vf gen-music` with [ACE-Step 1.5](https://github.com/ACE-Music/ACE-Step-1.5)**
+  (MIT; its model card clears outputs for commercial use) for quick local placeholder tracks.
+  - It runs in its own environment under `tools/ace-step` and is called as a subprocess. Controls:
+    caption, BPM, key, duration, seed. Built-in styles describe a genre, never a song or artist.
+  - CPU works but is slow (~3–4 min per 60 s track); megamule's GPU would make it near-instant.
+  - Rejected alternatives: MusicGen (weights CC-BY-NC), Tencent SongGeneration (non-commercial),
+    Stable Audio Open (47 s cap, loops and effects, disputed commercial terms).
 
 ### Clip analysis: TransNetV2 + OpenCV + torchvision (+ embeddings later)
 

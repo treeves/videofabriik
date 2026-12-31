@@ -68,3 +68,12 @@ def test_plan_keeps_capture_order_and_frames_tile():
         assert seg.src_in >= 0.4  # head trim respected
         assert seg.src_in + (f1 - f0) / 30 <= 12.0 - 0.3 + 1e-6
         assert seg.crop and seg.crop.mode == "crop"
+
+
+def test_window_skips_irregular_beats():
+    music = _music(loud_from=0.0)  # uniformly loud, so only regularity decides
+    beats = list(music.beats)
+    beats[5] = (beats[4] + beats[5]) / 2  # a double-time glitch in bar 2
+    music.beats = beats
+    b0 = pick_window(music, bars=4)
+    assert b0 >= 8  # starts after the glitch
