@@ -277,3 +277,22 @@ def test_package_is_cached_for_deliver(tmp_path, monkeypatch):
     assert "written by grok (grok-4.7)" in (ep.dir / "out" / "youtube.md").read_text()
     r.package(force=True)
     assert sum(c["schema"] == "Metadata" for c in llm.calls) == 2
+
+
+def test_join_fragments_rejoins_split_words_across_segments():
+    from videofabriik.episode.transcribe import join_fragments
+
+    a = _words("it's kind of like DA.", 0.0, step=0.3)
+    b = [Word(start=a[-1].end + 0.1, end=a[-1].end + 0.3, text="2"),
+         Word(start=a[-1].end + 0.3, end=a[-1].end + 0.5, text=".0,"),
+         Word(start=a[-1].end + 0.6, end=a[-1].end + 0.8, text="if"),
+         Word(start=a[-1].end + 0.9, end=a[-1].end + 1.1, text="multi"),
+         Word(start=a[-1].end + 1.1, end=a[-1].end + 1.3, text="-user"),
+         Word(start=a[-1].end + 1.4, end=a[-1].end + 1.6, text="docs"),
+         Word(start=a[-1].end + 1.6, end=a[-1].end + 1.7, text=".da"),
+         Word(start=a[-1].end + 1.7, end=a[-1].end + 1.9, text=".live")]
+    tr = Transcript(source="x", model="m", language="en", duration=10, segments=[
+        Segment(start=0, end=2, text="", words=a), Segment(start=2, end=5, text="", words=b)])
+    tr = join_fragments(tr)
+    assert tr.segments[1].text == "2.0, if multi-user docs.da.live"
+    assert tr.segments[0].words[-1].text == "DA."

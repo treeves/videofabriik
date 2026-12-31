@@ -30,10 +30,10 @@ from . import render as render_mod
 from .discover import Media, discover
 from .spec import Episode, load_episode
 from .sync import Sync, sync
-from .transcribe import Transcript, apply_fixes, transcribe, write_markdown
+from .transcribe import Transcript, apply_fixes, join_fragments, transcribe, write_markdown
 
 STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 2, "plan": 3, "graphics": 2, "audio": 2,
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 2, "place": 2, "plan": 3, "graphics": 2, "audio": 2,
            "render": 1, "deliver": 1}
 
 
@@ -208,7 +208,7 @@ class Runner:
             meta.write_text(raw_key)
         else:
             self.log("   reusing the raw transcript (same audio, model and glossary)")
-        tr = apply_fixes(Transcript.load(raw), ep.show.fixes)
+        tr = apply_fixes(join_fragments(Transcript.load(raw)), ep.show.fixes)
         tr.save(out)
         write_markdown(tr, md, ep.job.title)
         self.log(f"   {len(tr.words)} words; read it at {md}")

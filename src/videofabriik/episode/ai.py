@@ -82,8 +82,7 @@ use only what the transcript, the host's notes and the provided links say.
   belongs to. Keep it about as long as the past descriptions (the request gives their typical
   length; never more than double). Do NOT include the chapter list; it is appended separately under
   "In this video:".
-- Use the host's own words for products and ideas. Do not coin labels he did not use (for example,
-  don't call something "X 2.0" unless he did).
+- Use the host's own words for products and ideas; do not coin labels he did not use.
 - chapters: 4-10 on the OUTPUT clock. The first at 0 ("Intro" or the opening topic). Each at least 20
   seconds long. Titles under 50 characters, in the style of the past chapter lists.
 - tags: 8-15 search tags.
