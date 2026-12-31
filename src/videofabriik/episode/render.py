@@ -286,10 +286,13 @@ def render_intro(ep: Episode, cfg: EncodeCfg) -> Path | None:
 
 def render(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: dict[str, str], audio: Path,
            out_path: Path, cfg: EncodeCfg, jobs: int = 0, log=print) -> Path:
+    # Measured on fw13 (12c/24t laptop): one chunk with 8 threads ran 25 fps; two chunks at 6 threads
+    # each ran 7 fps apiece, 12 threads alone 11 fps. Decoder, filter and encoder each take `threads`,
+    # so parallel chunks oversubscribe and thermals do the rest. Default: one chunk, <= 8 threads.
     cores = os.cpu_count() or 4
-    jobs = jobs or max(1, cores // 8)
-    if not cfg.threads:   # split the machine between parallel chunks instead of oversubscribing it
-        cfg = cfg.model_copy(update={"threads": max(2, cores // jobs)})
+    jobs = jobs or 1
+    if not cfg.threads:
+        cfg = cfg.model_copy(update={"threads": max(2, min(8, cores // jobs))})
     cdir = ep.work / "chunks"
     cdir.mkdir(exist_ok=True)
     (ep.work / "captions").mkdir(exist_ok=True)

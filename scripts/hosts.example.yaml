@@ -4,13 +4,13 @@ baymax:
   repo: ~/git/treeves/videofabriik
   home: ~/videofabriik-jobs
   nice: 10
-  jobs: 2                            # 6-core laptop chip: two chunk renders at a time
+  jobs: 1                            # one chunk at a time; parallel chunks oversubscribe
   threads: 6
 megamule:
   ssh: megamule
   repo: /opt/backup/git/treeves/videofabriik   # keep off the failing /opt/aem SSD
   home: /opt/backup/videofabriik-jobs
   nice: 19                           # picard owns the CPU; renders take what is idle
-  jobs: 2
+  jobs: 1
   threads: 6
   hwaccel: vaapi                     # 7900 XTX decodes the 4K GoPro files
