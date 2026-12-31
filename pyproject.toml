@@ -28,6 +28,7 @@ dependencies = [
     "xai-sdk>=1.21.0",
     "python-dotenv>=1.2.5",
     "faster-whisper>=1.2.1",
+    "yt-dlp>=2026.12.12",
 ]
 
 [project.optional-dependencies]

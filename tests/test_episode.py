@@ -118,3 +118,97 @@ def test_slate_chatter_is_trimmed():
     i0, i1 = plan_mod.slate_bounds(w)
     assert w[i0].text == "Hi"
     assert w[i1].text == "listening"
+
+
+# ------------------------------------------------------------------ AI steps with a stand-in model
+
+
+class FakeGrok:
+    """Answers like Grok would, without a key: records what it was asked."""
+
+    name, model = "grok", "grok-4.7"
+
+    def __init__(self):
+        self.calls = []
+
+    def structured(self, system, text, schema, images=None, effort="medium"):
+        from videofabriik.episode import ai
+
+        self.calls.append({"schema": schema.__name__, "text": text, "images": len(images or [])})
+        if schema is ai.Prep:
+            return ai.Prep(screen_title="Experience Workspace / adaptTo()",
+                           placements=[ai.Placement(index=0, at=12.0, reason="mentions the bridge"),
+                                       ai.Placement(index=7, at=1.0, reason="not a real cut-in")])
+        if schema is ai.Metadata:
+            return ai.Metadata(titles=["A", "B", "C"], description="Lead paragraph.",
+                               chapters=[ai.Chapter(at=4, title="Hello"), ai.Chapter(at=8, title="Too close"),
+                                         ai.Chapter(at=60, title="Workspace"), ai.Chapter(at=9999, title="Past end")],
+                               tags=["aem"], thumbnail_text="WORKSPACE")
+        raise AssertionError(schema)
+
+
+def _ep_with(tmp_path, monkeypatch, job: dict, examples: list[dict] | None = None):
+    monkeypatch.setenv("VF_HOME", str(tmp_path))
+    show = tmp_path / "shows" / "s1"
+    show.mkdir(parents=True)
+    (show / "show.yaml").write_text(yaml.safe_dump({"name": "Show One", "ai": {"provider": "grok"}}))
+    if examples is not None:
+        (show / "examples.yaml").write_text(yaml.safe_dump({"episodes": examples}))
+    jd = tmp_path / "jobs" / "e1"
+    (jd / "grabs").mkdir(parents=True)
+    from PIL import Image
+
+    Image.new("RGB", (64, 48), (200, 100, 50)).save(jd / "grabs" / "bridge.jpg")
+    (jd / "job.yaml").write_text(yaml.safe_dump({"show": "s1", **job}))
+    return load_episode("e1")
+
+
+def test_prep_titles_and_places_with_images(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "", "date": "2026-09-06",
+                                          "inserts": [{"file": "grabs/bridge.jpg", "about": "the bridge"},
+                                                      {"card": {"lines": ["x"]}, "at": "00:05"}]})
+    assert ai.needs_prep(ep) == (True, [0])
+    tr = Transcript(source="x", model="m", language="en", duration=30, segments=[
+        Segment(start=1, end=3, text="hello there", words=_words("hello there", 1.0))])
+    llm = FakeGrok()
+    res = ai.prep(ep, tr, llm)
+    assert res.screen_title == "Experience Workspace / adaptTo()"
+    assert [p.index for p in res.placements] == [0]          # index 7 is not an unplaced cut-in: dropped
+    assert llm.calls[0]["images"] == 1 and "screen_title wanted: yes" in llm.calls[0]["text"]
+
+
+def test_examples_exclude_episodes_after_the_recording(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    eps = [{"date": "20260909", "title": "Ep20 as published", "description": "leak"},
+           {"date": "20260701", "title": "Earlier one", "description": "fine",
+            "chapters": [{"at": 45, "title": "Topic"}]}]
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "date": "2026-09-06"}, eps)
+    text = ai.examples(ep)
+    assert "Earlier one" in text and "00:45 Topic" in text
+    assert "leak" not in text
+
+
+def test_metadata_chapters_are_youtube_valid(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+    from videofabriik.episode.plan import EditPlan, Piece
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "links": ["https://example.org"]}, [])
+    plan = EditPlan(width=640, height=360, fps=30, pieces=[Piece(m0=0, m1=120, out0=0)], duration=120)
+    tr = Transcript(source="x", model="m", language="en", duration=120, segments=[
+        Segment(start=1, end=3, text="hello", words=_words("hello", 1.0))])
+    meta = ai.metadata(ep, tr, plan, FakeGrok())
+    assert [c.at for c in meta.chapters] == [0.0, 60]        # snapped to 0, too-close and past-end dropped
+    md = ai.youtube_md(ep, meta, "grok (grok-4.7)")
+    assert "In this video:\n00:00 Hello\n01:00 Workspace" in md
+
+
+def test_untitled_episode_without_ai_keeps_a_clean_title_card(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "", "episode": 21})
+    ep.show.ai.provider = None
+    llm, why = ai.provider_for(ep)
+    assert llm is None and "provider" in why

@@ -1,0 +1,75 @@
+# Update from the Forest: house style read from the 2026-06-30 and Ep18/Ep20 Premiere projects
+# and the published cuts. Paths are relative to this folder; kit/ holds your licensed media.
+name: Update from the Forest
+channel: Arbory Digital
+people:
+  tad: {name: Tad Reeves, title: Principal Architect}
+  kenzie: {name: Mackenzie Reeves, title: adaptTo() Marketing Intern}
+
+canvas: {width: 2560, height: 1440, fps: 30}
+
+# the chest/bar-mounted POV sees the handlebar on the left: crop in ~20% and keep the right side
+background: {zoom: 1.2, cx: 0.56, cy: 0.5}
+
+# POV ride footage full frame; face camera top right, second face (a guest) lower left
+pip:
+  slots:
+    - {x: 0.585, y: 0.03, w: 0.40}
+    - {x: 0.015, y: 0.40, w: 0.34}
+  edge: rough
+  shadow: true
+  face_lift: 0.35
+
+# glitch logo sting: the first 5.84 s of glitch-intro3.mp4, with the same hits as the Premiere sequence
+intro:
+  file: kit/intro.mp4
+  src_in: 0
+  src_out: 5.84
+  sfx:
+    - {file: kit/sfx/sound_garage-glitch-fx-transitions-8-311809.mp3, at: 0.0}
+    - {file: kit/sfx/sound_garage-glitch-fx-transitions-10-311812.mp3, at: 1.20, src_in: 0.5}
+    - {file: kit/sfx/sound_garage-glitch-fx-transitions-10-311812.mp3, at: 3.37, src_in: 0.03}
+    - {file: kit/sfx/mixkit-small-electric-glitch-2595.wav, at: 4.57, src_in: 0.03}
+
+logo_bug: {file: kit/logo-bug.png, corner: top-left, width: 0.042, opacity: 0.85, start: 3.0}
+
+title_card:
+  lines: ["UPDATE FROM THE FOREST", "EP {episode}: {title}"]
+  start: 0.3
+  duration: 7
+  sfx: kit/sfx/mixkit-small-electric-glitch-2595.wav
+
+lower_third_seconds: 5
+fonts: {heading: Poppins-Bold.ttf, body: Poppins-Medium.ttf}
+colors: {text: "#FFFFFF", accent: "#8DC63F", card: "#0B1F14"}
+
+transitions: {style: glitch, duration: 0.4, sfx: []}
+
+# townsend-trancebeat under the opening ~90 s and back for the last 12 s, ducked under the voice
+music:
+  file: kit/music/townsend-trancebeat.mp3
+  intro_seconds: 85
+  outro_seconds: 12
+  level_db: -26
+  open_db: -13
+  fade: 3
+
+audio: {chain: light, target_lufs: -14}
+captions: {burn_in: false, style: clean, sidecar: [srt, vtt]}
+transcribe: {model: large-v3-turbo, batch_size: 8}
+
+glossary: [Arbory Digital, AEM, Adobe Experience Manager, adaptTo(), Edge Delivery Services, Document Authoring,
+           Experience Workspace, Global Developer Collective, Sling, Adobe Summit, AEM Champions]
+fixes:
+  "update from the forest": "Update from the Forest"
+  "adapt to": "adaptTo()"
+  "adaptto": "adaptTo()"
+  "arbori digital": "Arbory Digital"
+  "a e m": "AEM"
+
+ai: {provider: grok, model: grok-4.7}   # key: XAI_API_KEY in the repo .env (gitignored)
+
+output: {height: 1440, codec: h264, crf: 22, preset: veryfast}
+
+description_footer: |
+  Arbory Digital: https://www.arborydigital.com

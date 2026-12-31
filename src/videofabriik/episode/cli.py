@@ -125,6 +125,24 @@ def job_check(job: str) -> None:
         notes.append("no transcript yet: phrases in `at:` are checked once `vf job transcript` has run")
     if ep.job.status != "ready":
         notes.append("status is draft: the queue will skip it until you set status: ready")
+    from .ai import needs_prep, provider_for
+
+    want_title, unplaced = needs_prep(ep)
+    llm, why = provider_for(ep)
+    if llm is None:
+        what = "titles, descriptions and chapters come from the template"
+        if want_title or unplaced:
+            what += "; " + " and ".join(([f"{len(unplaced)} cut-ins fall back to `about:` text matching"]
+                                         if unplaced else []) + (["the title card has no episode title"]
+                                                                  if want_title else []))
+        notes.append(f"AI off ({why}): {what}")
+    else:
+        notes.append(f"AI: {llm.name} ({llm.model}) writes the packaging"
+                     + (" and the on-screen title" if want_title else "")
+                     + (f" and places {len(unplaced)} cut-ins" if unplaced else ""))
+        if not (ep.show.root / "examples.yaml").is_file():
+            notes.append("no shows/<show>/examples.yaml: run `vf show examples <show> --playlist <url>` "
+                         "so the AI writes in the show's voice")
     for n in notes:
         console.print(f"[yellow]note[/] {n}")
     for p in problems:
@@ -249,3 +267,49 @@ def show_list() -> None:
     for d in sorted(root.iterdir()) if root.is_dir() else []:
         if (d / "show.yaml").is_file():
             console.print(f"{d.name}\t{d}")
+
+
+@show_app.command("examples")
+def show_examples(
+    show: str,
+    playlist: Annotated[str, typer.Option(help="YouTube playlist (or channel) URL of past episodes")],
+    limit: int = 30,
+) -> None:
+    """Learn the show's voice: past titles, descriptions and chapters -> shows/<show>/examples.yaml."""
+    from .ai import fetch_examples
+    from .spec import load_show
+
+    s = load_show(show)
+    fetch_examples(playlist, s.root / "examples.yaml", limit=limit, log=console.print)
+
+
+class _Ping(__import__("pydantic").BaseModel):
+    reply: str
+    words: int
+
+
+@show_app.command("ai-check")
+def show_ai_check(show: str = "update-from-the-forest", provider: str = "", model: str = "") -> None:
+    """One tiny structured call with the show's AI settings: proves the key, model and SDK all work."""
+    from ..llm import LLMError, get_provider
+    from .spec import load_show
+
+    s = load_show(show)
+    name = provider or s.ai.provider
+    if not name:
+        console.print("[red]no AI provider[/]: set `ai: {provider: grok}` in show.yaml (or pass --provider)")
+        raise typer.Exit(1)
+    try:
+        llm = get_provider(name, model or s.ai.model, s.ai.effort)
+    except LLMError as e:
+        console.print(f"[red]{name}: {e}[/]")
+        raise typer.Exit(1) from e
+    t0 = time.time()
+    try:
+        r = llm.structured("Answer briefly.", "Say hello to a mountain biker in five words or fewer, "
+                           "and count the words.", _Ping, effort="low")
+    except Exception as e:
+        console.print(f"[red]{llm.name} ({llm.model}) call failed:[/] {e}")
+        raise typer.Exit(1) from e
+    console.print(f"[green]ok[/] {llm.name} ({llm.model}) answered in {time.time() - t0:.1f}s: "
+                  f"{r.reply!r} ({r.words} words)")

@@ -78,8 +78,7 @@ def episode(tmp_path, monkeypatch):
     }))
 
     words = []
-    script = ("hello and welcome to the show here is the photo we took and now a card with details "
-              "then a long pause follows and we keep talking until the end of it all").split()
+    script = ["hello", "and", "welcome", "to", "the", "show", "here", "is", "the", "photo", "we", "took", "and", "now", "a", "card", "with", "details", "then", "a", "long", "pause", "follows", "and", "we", "keep", "talking", "until", "the", "end", "of", "it", "all"]
     t = 2.2
     for i, w in enumerate(script):
         if i == 17:
@@ -117,3 +116,26 @@ def test_episode_end_to_end(episode):
     before = {k: v["done"] for k, v in r2.state.items()}
     r2.run()
     assert {k: v["done"] for k, v in r2.state.items()} == before
+
+
+def test_episode_end_to_end_with_ai(episode, monkeypatch):
+    """No title and a cut-in with only `about:`: the (fake) model titles the episode and places the grab."""
+    from test_episode import FakeGrok
+
+    from videofabriik.episode import ai as ai_mod
+
+    data = yaml.safe_load((episode / "job.yaml").read_text())
+    data["title"] = ""
+    data["inserts"] = [{"file": "grabs/photo.jpg", "about": "the photo we took", "duration": 2}]
+    (episode / "job.yaml").write_text(yaml.safe_dump(data))
+    llm = FakeGrok()
+    monkeypatch.setattr(ai_mod, "provider_for", lambda ep: (llm, ""))
+    r = job_mod.Runner(episode, jobs=1, threads=2, echo=lambda m: None)
+    r.run(until="plan")
+    plan = json.loads((episode / "work" / "plan.json").read_text())
+    title = next(o for o in plan["overlays"] if o["id"] == "title")
+    assert title["lines"][-1] == "EP 1: EXPERIENCE WORKSPACE / ADAPTTO()"
+    ins = next(o for o in plan["overlays"] if o["id"] == "ins0")
+    p = next(p for p in plan["pieces"] if p["m0"] <= 12.0 <= p["m1"])
+    assert abs(ins["out0"] - (p["out0"] + 12.0 - p["m0"])) < 0.05             # placed at master 12.0 s
+    assert json.loads((episode / "work" / "placed.json").read_text())["by"] == "grok (grok-4.7)"

@@ -51,7 +51,7 @@ $VF_HOME (default ~/videofabriik-jobs)
 |---|---|
 | `<job>.mp4` | the episode, 2560x1440 30 fps H.264, AAC 256k, -14 LUFS |
 | `<job>.en.srt`, `.en.vtt` | captions on the output clock, glossary-corrected: upload these to YouTube |
-| `youtube.md` | title options, description with links and chapters, tags, thumbnail words |
+| `youtube.md` | title options, description with links and "In this video:" chapters, tags, thumbnail words (Grok-written when a key is set) |
 | `thumbnail-1..3.jpg` | 1280x720 candidates: ride frame, face, big words |
 | `transcript.md` | the transcript on the master clock, for placing grabs |
 | `preview/*.jpg` | layout stills at every overlay, over the real ride frame |
@@ -129,6 +129,56 @@ The forest show file is the reference; every key has a default. The parts you wi
 - `transcribe.model`: `large-v3-turbo` (default), `distil-large-v3` or `medium.en` for speed.
 - `ai.provider`: `claude` or `grok` for cut-in placement and YouTube packaging; leave null to
   use the template.
+
+## AI: Grok writes the titles and places the grabs
+
+Shows pick an AI provider in show.yaml; Update from the Forest uses **Grok** (`ai: {provider: grok,
+model: grok-4.7}`, xAI's official `xai-sdk`). Claude works the same way with `provider: claude`.
+
+| step | when | what the model gets | what it decides |
+|---|---|---|---|
+| prep (stage `place`) | before the edit, only if needed | transcript (master clock), host notes, each unplaced grab's picture (screen recordings: a still) and `about:` | the on-screen title when `title:` is empty; a time for every cut-in without `at:` |
+| metadata (stage `deliver`) | after the render | past episodes from `examples.yaml`, host notes, links, transcript on the output clock | 3 title options, description in the show's voice, chapters, tags, thumbnail words |
+
+- The voice comes from `shows/<show>/examples.yaml`: titles, descriptions and chapter lists of past
+  episodes, newest first, built from the playlist with `vf show examples`. Only episodes published
+  before the job's `date` are shown, so rebuilding an old episode never hands the model its own
+  published description.
+- Chapters are made YouTube-valid after the call (first at 0:00, at least 10 s apart, none past the
+  end) and land in `youtube.md` under "In this video:", the way the published descriptions do it.
+- Placements and the title are logged with the model's one-line reason, and kept in
+  `work/placed.json`. An explicit `at:` or `title:` always wins; the model only fills gaps.
+- Without a key the job still finishes: unplaced cut-ins try a text match of `about:` against the
+  transcript (and are skipped with a warning if it fails), the title card shows "EP n" alone, and
+  `youtube.md` comes from a template built from your notes and links.
+- Cost: one prep call and one metadata call per episode, roughly 10-15k tokens in and 1-2k out:
+  a few cents at grok-4.7's $2 / $6 per million tokens.
+
+### Setting up the key
+
+The pipeline calls the xAI API directly, so it needs an API key from https://console.x.ai (billed
+per token by xAI; a Cursor or Grok app subscription does not cover API calls). Put it in the repo's
+gitignored `.env` on every box that runs jobs (`.env.example` shows the format):
+
+```bash
+# on fw13 and on baymax, in ~/git/treeves/videofabriik
+cp .env.example .env && $EDITOR .env        # XAI_API_KEY=xai-...
+uv run vf show ai-check                     # one tiny call: proves key, model and SDK
+```
+
+Then the verification job: Ep20 with no title and every grab described only in words.
+
+```bash
+uv run vf job check 2026-09-06-ep20-ai      # should say "AI: grok (grok-4.7) writes the packaging and
+                                            #  the on-screen title and places 7 cut-ins"
+uv run vf job run 2026-09-06-ep20-ai --until plan   # ~1 min: Grok titles it and places the grabs
+uv run vf job run 2026-09-06-ep20-ai                # render + packaging (~25 min on baymax)
+cat ~/videofabriik-jobs/jobs/2026-09-06-ep20-ai/out/youtube.md
+```
+
+The published cut put the grabs at about 0:27, 2:48, 4:35, 4:52 and 6:09 (sunset, robots, two
+Workspace screenshots, the chat-harness recording), then 9:40 and 9:58 (audience, Berlin ride), on
+the output clock. Placements within a sentence or two of those are a pass.
 
 ## How the cameras line up
 

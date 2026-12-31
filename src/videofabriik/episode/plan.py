@@ -127,6 +127,7 @@ class EditPlan(BaseModel):
     speech: list[tuple[float, float]] = []   # output-time speech spans (music ducking)
     cuts: list[float] = []        # output times of jump cuts inside the body
     pip_rects: list[tuple[int, int, int, int]] = []
+    screen_title: str = ""        # the episode title on screen (job.yaml's, or the AI's when it had none)
     warnings: list[str] = []
 
     def m2o(self, m: float) -> float | None:
@@ -208,7 +209,7 @@ def box(size: str, position: str, iw: int, ih: int, W: int, H: int, pip: tuple[i
 
 
 def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | None,
-          placed: dict[int, float] | None = None) -> EditPlan:
+          placed: dict[int, float] | None = None, screen_title: str = "") -> EditPlan:
     show, job = ep.show, ep.job
     W, H, fps = show.canvas.width, show.canvas.height, show.canvas.fps
     words = tr.words
@@ -251,6 +252,7 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
         pieces.append(Piece(m0=a, m1=a + n / fps, out0=t))
         t = round((t + n / fps) * fps) / fps
     plan = EditPlan(width=W, height=H, fps=fps, intro=str(intro) if intro_dur else None, intro_dur=intro_dur,
+                    screen_title=job.title or screen_title,
                     body_start=body_start, duration=t, pieces=pieces, warnings=warnings)
     plan.cuts = [p.out0 for p in pieces[1:]]
     if show.intro:
@@ -292,9 +294,12 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
     # ---- title card
     tc = show.title_card
     if tc:
-        fields = {"episode": job.episode if job.episode is not None else "", "title": job.title, "show": show.name}
+        fields = {"episode": job.episode if job.episode is not None else "", "title": job.title or screen_title,
+                  "show": show.name}
         lines = [ln.format(**fields).strip() for ln in tc.lines]
-        lines = [ln for ln in lines if ln and not ln.rstrip(":").endswith("EP")]
+        # no title (and no AI to write one): "EP 20: " becomes "EP 20"; an empty "EP :" line goes
+        lines = [ln.rstrip(":").strip() for ln in lines]
+        lines = [ln for ln in lines if ln and ln.upper() != "EP"]
         if tc.uppercase:
             lines = [ln.upper() for ln in lines]
         t0 = body_start + tc.start

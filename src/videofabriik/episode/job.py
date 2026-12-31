@@ -33,7 +33,7 @@ from .sync import Sync, sync
 from .transcribe import Transcript, apply_fixes, transcribe, write_markdown
 
 STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 3, "graphics": 2, "audio": 2,
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 2, "plan": 3, "graphics": 2, "audio": 2,
            "render": 1, "deliver": 1}
 
 
@@ -214,25 +214,33 @@ class Runner:
         self.log(f"   {len(tr.words)} words; read it at {md}")
 
     def stage_place(self, plan_only: bool):
+        """AI prep before the edit: the on-screen title if job.yaml has none, times for cut-ins without `at`."""
         ep = self.ep
-        need = [i for i, ins in enumerate(ep.job.inserts) if ins.at in (None, "", "auto")]
+        want_title, need = ai_mod.needs_prep(ep)
         files = [ep.resolve(ep.job.inserts[i].file) for i in need if ep.job.inserts[i].file]
-        key = _h(VERSION["place"], self.keys["transcribe"], [ep.job.inserts[i].model_dump() for i in need],
-                 _files_key(files), ep.show.ai.model_dump())
+        key = _h(VERSION["place"], self.keys["transcribe"], want_title, [ep.job.inserts[i].model_dump() for i in need],
+                 _files_key(files), ep.show.ai.model_dump(), ep.job.notes)
         out = ep.work / "placed.json"
         if plan_only:
             return key, [out]
-        placed: dict[int, float] = {}
-        if need:
+        result = {"placements": {}, "screen_title": None, "by": None}
+        if want_title or need:
             provider, why = ai_mod.provider_for(ep)
             if provider is None:
-                self.log(f"   {len(need)} cut-ins without `at`: AI unavailable ({why}); "
-                         "falling back to matching `about:` text")
+                what = ([f"{len(need)} cut-ins without `at`"] if need else []) + (["no title"] if want_title else [])
+                self.log(f"   {' and '.join(what)}: AI unavailable ({why}); "
+                         "cut-ins fall back to matching `about:` text, the title card shows the show name only")
             else:
                 tr = Transcript.load(ep.work / "transcript.json")
-                placed = ai_mod.place(ep, tr, provider)
-                self.log(f"   {provider.name} placed {len(placed)}/{len(need)} cut-ins")
-        out.write_text(json.dumps({str(k): v for k, v in placed.items()}))
+                res = ai_mod.prep(ep, tr, provider)
+                result = {"placements": {str(p.index): p.at for p in res.placements},
+                          "reasons": {str(p.index): p.reason for p in res.placements},
+                          "screen_title": res.screen_title, "by": f"{provider.name} ({provider.model})"}
+                if res.screen_title:
+                    self.log(f"   {provider.name} titled it: {res.screen_title!r}")
+                for p in res.placements:
+                    self.log(f"   {provider.name} placed cut-in {p.index} at {p.at:.1f}s: {p.reason[:90]}")
+        out.write_text(json.dumps(result, indent=1))
 
     def _encode_cfg(self) -> render_mod.EncodeCfg:
         o = self.ep.show.output
@@ -252,9 +260,10 @@ class Runner:
         media = self.load_json("media.json", Media)
         sy = self.load_json("sync.json", Sync)
         tr = Transcript.load(ep.work / "transcript.json")
-        placed = {int(k): v for k, v in json.loads((ep.work / "placed.json").read_text()).items()}
+        prep = json.loads((ep.work / "placed.json").read_text())
+        placed = {int(k): v for k, v in (prep.get("placements") or {}).items()}
         intro = render_mod.render_intro(ep, self._encode_cfg())
-        plan = plan_mod.build(ep, media, sy, tr, intro, placed)
+        plan = plan_mod.build(ep, media, sy, tr, intro, placed, screen_title=prep.get("screen_title") or "")
         out.write_text(plan.model_dump_json(indent=1))
         kept = sum(p.m1 - p.m0 for p in plan.pieces)
         span = (plan.pieces[-1].m1 - plan.pieces[0].m0) if plan.pieces else 0
@@ -342,7 +351,7 @@ class Runner:
     def stage_deliver(self, plan_only: bool):
         ep = self.ep
         key = _h(VERSION["deliver"], self.keys["render"], ep.show.ai.model_dump(), ep.job.links, ep.job.notes,
-                 ep.show.description_footer)
+                 ep.show.description_footer, _files_key([ep.show.root / "examples.yaml"]))
         out = ep.out / "youtube.md"
         if plan_only:
             return key, [out]

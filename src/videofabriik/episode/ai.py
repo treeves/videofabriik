@@ -1,10 +1,13 @@
-"""AI steps for an episode, through the same provider layer as the montage (Claude or Grok):
+"""AI steps for an episode, through the provider layer (Grok by default for shows, Claude also works):
 
-  place     cut-ins with no `at:` get a time from the transcript and what the grab shows
-  metadata  YouTube title options, description, chapters, tags, thumbnail words
+  prep      before the edit: the on-screen episode title when job.yaml has none, and a time for each
+            cut-in that has no `at:` (from the transcript, the grab itself and its `about:` note)
+  metadata  after the edit: YouTube title options, description with an "In this video:" chapter
+            list, tags and thumbnail words, written in the show's voice from past episodes
 
-Both are optional. Without a provider (or credentials) the job still finishes: unplaced cut-ins try
-a plain text match of `about:` against the transcript, and metadata falls back to a template.
+The show's voice comes from shows/<show>/examples.yaml: titles, descriptions and chapters of past
+episodes (`vf show examples <show> --playlist <url>` builds it from YouTube). Without a provider the
+job still finishes: unplaced cut-ins try a text match of `about:`, metadata falls back to a template.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+import yaml
 from PIL import Image
 from pydantic import BaseModel, Field
 
@@ -27,7 +31,9 @@ class Placement(BaseModel):
     reason: str
 
 
-class Placements(BaseModel):
+class Prep(BaseModel):
+    screen_title: str | None = Field(
+        description="on-screen episode title when asked for (topics joined by ' / ', under 60 characters), else null")
     placements: list[Placement]
 
 
@@ -44,30 +50,39 @@ class Metadata(BaseModel):
     thumbnail_text: str = Field(description="2-5 punchy words for the thumbnail")
 
 
-PLACE_SYSTEM = """You place screen grabs, photos and screen recordings into a talking-head video
-recorded on a bike ride. You get the transcript with times, and a numbered list of cut-ins with
-their file names, notes and (when available) the images themselves.
+PREP_SYSTEM = """You prepare a talking-head episode recorded on a mountain-bike ride for its edit.
+You get the transcript with master-clock times (seconds), and possibly a list of cut-ins (screen grabs,
+photos, screen recordings) with file names, notes and the images themselves.
 
-For each cut-in, choose the moment the speaker starts talking about what it shows, so it appears
-as the topic comes up. Return a time from the transcript (seconds, the master clock), never one
-outside it. Two cut-ins should not land within 8 seconds of each other unless they are clearly
-about the same moment. If nothing in the transcript matches a cut-in, place it where it fits the
-topic best and say so in the reason."""
+screen_title: only when the request asks for one. It is the line under the show name on the title
+card, like "Experience Workspace / adaptTo() / DC & Munich UG's" or "Global Developer Collective":
+the episode's main topics in the order discussed, joined by " / ", proper nouns spelled as the
+speaker's community spells them, under 60 characters, no episode number. Otherwise null.
+
+placements: for each listed cut-in, the moment the speaker starts talking about what it shows, so it
+appears as the topic comes up. Use a time from the transcript, never one outside it. Keep two cut-ins
+at least 8 seconds apart unless they are clearly about the same moment. If nothing matches, place it
+where it fits the topic best and say so in the reason. An empty list when there are no cut-ins."""
 
 META_SYSTEM = """You write the YouTube packaging for one episode of a video podcast recorded on a
-mountain-bike ride. Match the show's voice from the notes and example: first person, warm, a bit
-playful, specific. Never invent facts, names, dates or links; use only what the transcript, notes
-and links say.
+mountain-bike ride. Write in the host's own voice, learned from the past episodes below: first person,
+energetic, specific, generous with exclamation marks when the host is, plain words, no marketing
+filler, no hashtags, no emoji unless the examples use them. Never invent facts, names, dates or links;
+use only what the transcript, the host's notes and the provided links say.
 
-- titles: 3 options under 90 characters, front-load the most searchable topic. Exclamation marks
-  are on brand but not mandatory.
-- description: 2-4 short paragraphs or a lead line plus a "Discussing:" bullet list, with each
-  provided link placed next to the topic it belongs to. No hashtags, no chapter list (that is
-  added separately).
-- chapters: 4-10 chapters on the OUTPUT clock. The first must be at 0. Each at least 20 seconds
-  long. Titles under 50 characters.
+- titles: 3 options under 100 characters in the style of the past titles. Front-load the topic people
+  search for; a playful hook or a "(from a mountain bike)"-style aside is on brand.
+- description: what the examples do: a lead paragraph or two about what's in the episode, each
+  provided link placed next to the topic it belongs to (with a few words of context), optionally a
+  short bullet list of topics. Do NOT include the chapter list; it is appended separately under
+  "In this video:".
+- chapters: 4-10 on the OUTPUT clock. The first at 0 ("Intro" or the opening topic). Each at least 20
+  seconds long. Titles under 50 characters, in the style of the past chapter lists.
 - tags: 8-15 search tags.
-- thumbnail_text: 2-5 words."""
+- thumbnail_text: 2-5 words in capitals' spirit (the renderer upper-cases them)."""
+
+
+# ------------------------------------------------------------------ helpers
 
 
 def _transcript_text(tr: Transcript, plan: EditPlan | None = None) -> str:
@@ -96,10 +111,42 @@ def _thumb(path: Path, size: int = 768) -> bytes | None:
         return None
 
 
+def _video_still(path: Path, at: float = 2.0) -> bytes | None:
+    """First useful frame of a screen recording, so the model can see what it shows."""
+    from .. import ffmpeg
+
+    try:
+        proc = ffmpeg.run(["-ss", f"{at:.2f}", "-i", str(path), "-frames:v", "1", "-vf", "scale=768:-2",
+                           "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "-"], capture=True)
+        return proc.stdout or None
+    except ffmpeg.FFmpegError:
+        return None
+
+
+def examples(ep: Episode, n: int = 8) -> str:
+    """Past episodes from shows/<show>/examples.yaml, newest first, as prompt text."""
+    path = ep.show.root / "examples.yaml"
+    if not path.is_file():
+        return "(no past episodes on file)"
+    items = (yaml.safe_load(path.read_text()) or {}).get("episodes", [])
+    # only episodes published before this one was recorded: re-running an old episode must not hand the
+    # model its own published description
+    cutoff = (ep.job.date or "").replace("-", "")
+    if cutoff:
+        items = [it for it in items if (it.get("date") or "") < cutoff]
+    items = items[:n]
+    out = []
+    for it in items:
+        ch = "\n".join(f"{mmss(c['at'])} {c['title']}" for c in it.get("chapters", []))
+        out.append(f"### {it.get('date', '')}: {it['title']}\n{it.get('description', '').strip()}"
+                   + (f"\nIn this video:\n{ch}" if ch else ""))
+    return "\n\n".join(out)
+
+
 def provider_for(ep: Episode):
     cfg = ep.show.ai
     if not cfg.provider:
-        return None, "no AI provider set (show.yaml or job.yaml `ai: {provider: claude|grok}`)"
+        return None, "no AI provider set (show.yaml or job.yaml `ai: {provider: grok|claude}`)"
     from ..llm import LLMError, get_provider
 
     try:
@@ -108,39 +155,74 @@ def provider_for(ep: Episode):
         return None, str(e)
 
 
-def place(ep: Episode, tr: Transcript, provider) -> dict[int, float]:
-    todo = [(i, ins) for i, ins in enumerate(ep.job.inserts) if ins.at in (None, "", "auto")]
-    if not todo:
-        return {}
+# ------------------------------------------------------------------ calls
+
+
+def needs_prep(ep: Episode) -> tuple[bool, list[int]]:
+    unplaced = [i for i, ins in enumerate(ep.job.inserts) if ins.at in (None, "", "auto")]
+    return (not ep.job.title.strip()), unplaced
+
+
+def prep(ep: Episode, tr: Transcript, provider) -> Prep:
+    want_title, todo = needs_prep(ep)
     images, listing = [], []
-    for i, ins in todo:
+    for i in todo:
+        ins = ep.job.inserts[i]
         label = ins.file or " / ".join(ins.card.lines if ins.card else [])
         line = f"{i}: {label}" + (f" — {ins.about}" if ins.about else "")
-        if ins.file and (jpeg := _thumb(ep.resolve(ins.file))):
-            images.append(jpeg)
-            line += f" (image {len(images)} above)"
+        if ins.file:
+            p = ep.resolve(ins.file)
+            jpeg = _thumb(p) if p.suffix.lower() in IMAGE_EXT else _video_still(p, ins.src_in + 2)
+            if jpeg:
+                images.append(jpeg)
+                line += f" (image {len(images)})"
         listing.append(line)
-    text = (f"Episode: {ep.job.title}\nNotes: {ep.job.notes}\n\nCut-ins:\n" + "\n".join(listing)
+    text = (f"Show: {ep.show.name}\nEpisode: {ep.job.episode}\nHost notes: {ep.job.notes or '(none)'}\n\n"
+            f"screen_title wanted: {'yes' if want_title else 'no (return null)'}\n\n"
+            + ("Cut-ins (images above, in order):\n" + "\n".join(listing) if listing else "Cut-ins: none")
             + "\n\nTranscript (master-clock seconds):\n" + _transcript_text(tr))
-    res: Placements = provider.structured(PLACE_SYSTEM, text, Placements, images=images, effort="medium")
-    valid = {i for i, _ in todo}
-    return {p.index: max(0.0, min(p.at, tr.duration)) for p in res.placements if p.index in valid}
+    try:
+        res: Prep = provider.structured(PREP_SYSTEM, text, Prep, images=images, effort="medium")
+    except Exception:
+        if not images:
+            raise
+        res = provider.structured(PREP_SYSTEM, text, Prep, images=None, effort="medium")
+    valid = set(todo)
+    res.placements = [p.model_copy(update={"at": max(0.0, min(p.at, tr.duration))})
+                      for p in res.placements if p.index in valid]
+    if not want_title:
+        res.screen_title = None
+    return res
 
 
 def metadata(ep: Episode, tr: Transcript, plan: EditPlan, provider) -> Metadata:
     job, show = ep.job, ep.show
-    text = (f"Show: {show.name} ({show.channel})\nEpisode: {job.episode}\nOn-screen title: {job.title}\n"
-            f"Date: {job.date}\nNotes from the host: {job.notes or '(none)'}\nLinks:\n"
-            + "\n".join(f"- {u}" for u in job.links)
-            + f"\n\nVideo length: {mmss(plan.duration)} ({plan.duration:.0f}s); the intro runs to "
-              f"{plan.body_start:.0f}s.\n\nTranscript (OUTPUT-clock times):\n" + _transcript_text(tr, plan))
-    return provider.structured(META_SYSTEM, text, Metadata, effort="medium")
+    text = (f"# Past episodes of {show.name} ({show.channel}), newest first\n\n{examples(ep)}\n\n"
+            f"# This episode\nEpisode number: {job.episode}\nOn-screen title: {job.title or plan.screen_title}\n"
+            f"Recorded: {job.date}\nHost notes: {job.notes or '(none)'}\nLinks to place in the description:\n"
+            + ("\n".join(f"- {u}" for u in job.links) or "(none)")
+            + f"\n\nVideo length {mmss(plan.duration)} ({plan.duration:.0f}s); the intro runs to "
+              f"{plan.body_start:.0f}s.\n\n# Transcript (OUTPUT-clock times)\n" + _transcript_text(tr, plan))
+    meta: Metadata = provider.structured(META_SYSTEM, text, Metadata, effort="medium")
+    # YouTube only shows chapters that start at 0:00 and run >= 10 s each
+    chs = sorted((c for c in meta.chapters if 0 <= c.at < plan.duration - 10), key=lambda c: c.at)
+    if chs and chs[0].at > 0:
+        chs[0] = chs[0].model_copy(update={"at": 0.0}) if chs[0].at < 20 else chs[0]
+        if chs[0].at > 0:
+            chs.insert(0, Chapter(at=0.0, title="Intro"))
+    keep = []
+    for c in chs:
+        if not keep or c.at - keep[-1].at >= 10:
+            keep.append(c)
+    meta.chapters = keep
+    return meta
 
 
 def fallback_metadata(ep: Episode, plan: EditPlan) -> Metadata:
     job, show = ep.job, ep.show
+    screen = job.title or plan.screen_title or ""
     ep_label = f"Ep {job.episode}: " if job.episode is not None else ""
-    title = f"{show.name} {ep_label}{job.title}".strip()
+    title = f"{show.name} {ep_label}{screen}".strip()
     body = (job.notes.strip() + "\n\n" if job.notes.strip() else "") + "\n".join(f"* {u}" for u in job.links)
     # chapters from cut-ins you described (`about:`) and title-style cards; file names make bad chapters
     described = {f"ins{i}" for i, ins in enumerate(job.inserts) if ins.about}
@@ -149,9 +231,9 @@ def fallback_metadata(ep: Episode, plan: EditPlan) -> Metadata:
         named = o.id in described or (o.id.startswith("card") and o.kind == "title")
         if named and o.out0 - chapters[-1].at >= 30:
             chapters.append(Chapter(at=round(o.out0), title=o.label.split(" / ")[0][:48]))
-    words = job.title.split(" / ")[0].strip() if job.title else show.name
+    words = screen.split(" / ")[0].strip() if screen else show.name
     return Metadata(titles=[title], description=body, chapters=chapters if len(chapters) >= 3 else [],
-                    tags=[show.name, *[t.strip() for t in job.title.split("/") if t.strip()]],
+                    tags=[show.name, *[t.strip() for t in screen.split("/") if t.strip()]],
                     thumbnail_text=words[:40])
 
 
@@ -160,10 +242,37 @@ def youtube_md(ep: Episode, meta: Metadata, source: str) -> str:
     footer = ep.show.description_footer.strip()
     parts = [f"<!-- written by {source}; edit freely before upload -->", "# Title options", ""]
     parts += [f"{i}. {t}" for i, t in enumerate(meta.titles, 1)]
-    parts += ["", "# Description", "", meta.description.strip()]
+    parts += ["", "# Description (paste as is)", "", meta.description.strip()]
     if ch:
-        parts += ["", ch]
+        parts += ["", "In this video:", ch]
     if footer:
         parts += ["", footer]
     parts += ["", "# Tags", "", ", ".join(meta.tags), "", "# Thumbnail text", "", meta.thumbnail_text, ""]
     return "\n".join(parts)
+
+
+# ------------------------------------------------------------------ examples from YouTube
+
+
+def fetch_examples(playlist: str, out: Path, limit: int = 30, log=print) -> int:
+    """Titles, descriptions and chapters of a playlist's videos -> examples.yaml (newest first)."""
+    import yt_dlp
+
+    opts = {"quiet": True, "skip_download": True, "ignoreerrors": True, "noprogress": True,
+            "playlistend": limit, "no_warnings": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(playlist, download=False)
+    eps = []
+    for e in (info or {}).get("entries") or []:
+        if not e:
+            continue
+        chapters = [{"at": float(c["start_time"]), "title": c["title"]} for c in e.get("chapters") or []
+                    if not c["title"].startswith("<Untitled")]
+        eps.append({"date": e.get("upload_date"), "title": e.get("title"), "url": e.get("webpage_url"),
+                    "duration": e.get("duration"), "description": e.get("description") or "",
+                    "chapters": chapters, "tags": e.get("tags") or []})
+    eps.sort(key=lambda d: d.get("date") or "", reverse=True)
+    out.write_text(yaml.safe_dump({"source": playlist, "episodes": eps}, sort_keys=False, allow_unicode=True,
+                                  width=110))
+    log(f"{len(eps)} episodes -> {out}")
+    return len(eps)
