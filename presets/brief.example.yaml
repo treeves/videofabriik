@@ -1,0 +1,13 @@
+# Edit brief: copy to work/<project>/brief.yaml and edit. `vf plan` picks it up automatically.
+# The creative rules behind these knobs are in docs/EDITING-GUIDE.md.
+intent: >
+  Highlights of what we did on this trip. Fun, energetic, quick.
+format: short            # short (1080x1920) | full (1920x1080)
+preset: short-highlights # short-highlights (Shorts) | story (full-song) | hype; omit for the format's default
+bars: 16                 # edit length; 16 bars ≈ 31 s at 125 BPM
+pacing:
+  beats: [2, 4]          # normal shot lengths in beats (the smallest is used to split loud bars)
+  hold_beats: 8          # longest allowed shot
+hook: best               # best = cold open on the strongest shot | first = strict capture order
+closer: calm             # calm = prefer a resolving final shot | any
+moment_gap_minutes: 3    # clips further apart than this (or >150 m) count as different activities

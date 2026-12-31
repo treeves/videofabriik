@@ -219,19 +219,30 @@ def gen_music(
 def plan_cmd(
     project: Path,
     song: Path,
-    bars: int = typer.Option(16, help="length of the edit in bars (16 bars ≈ 31 s at 125 BPM)"),
-    preset: str = typer.Option("story", help="story (1-2 bar shots) | hype (2-beat and 1-bar shots)"),
-    fmt: str = typer.Option("short", "--format", help="short (1080x1920) | full (1920x1080)"),
+    brief: Annotated[Path | None, typer.Option(help="edit brief YAML (default: <project>/brief.yaml if present)")] = None,
+    bars: Annotated[int | None, typer.Option(help="edit length in bars (16 bars ≈ 31 s at 125 BPM)")] = None,
+    preset: Annotated[str | None, typer.Option(help="short-highlights | story | hype (default by format)")] = None,
+    fmt: Annotated[str | None, typer.Option("--format", help="short (1080x1920) | full (1920x1080)")] = None,
     downbeat_shift: int = typer.Option(0, help="shift the cut grid N beats if cuts don't feel like they're on '1'"),
 ) -> None:
-    """Auto-cut: pick the song window, lay slots on the beat grid, assign clips in capture order."""
+    """Auto-cut to the brief: pick the song window, lay slots on the beat grid, assign the clips."""
     from .analysis.clips import analyze_project
     from .analysis.music import MusicAnalysis, analyze_song
     from .project import Project
+    from .timeline.brief import Brief
     from .timeline.planner import FORMATS
     from .timeline.planner import plan as make_plan
 
     proj = Project(project)
+    brief_path = brief or proj.root / "brief.yaml"
+    b = Brief.load(brief_path) if brief_path.exists() else Brief(format=fmt or "short")
+    if fmt and fmt != b.format:  # an explicit --format also re-picks the default preset for it
+        b = b.model_copy(update={"format": fmt, "preset": None})
+    preset_name = preset or b.resolved_preset
+    bars = bars or b.bars
+    highlights = preset_name == "short-highlights"
+    hook = b.hook if brief_path.exists() else ("best" if highlights else "first")
+    closer = b.closer if brief_path.exists() else ("calm" if highlights else "any")
     media = proj.load_media()
     analyses = analyze_project(proj)
     cache = proj.analysis_dir / "music" / f"{song.stem}.json"
@@ -242,14 +253,19 @@ def plan_cmd(
             music = analyze_song(song)
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(music.model_dump_json())
-    tl = make_plan(music, str(song.resolve()), media, analyses, FORMATS[fmt], bars=bars, preset=preset,
-                   downbeat_shift=downbeat_shift)
+    tl = make_plan(
+        music, str(song.resolve()), media, analyses, FORMATS[b.format], bars=bars, preset=preset_name,
+        downbeat_shift=downbeat_shift, hook=hook, closer=closer, hold_beats=b.pacing.hold_beats,
+        flurry_beats=min(b.pacing.beats), moment_gap_minutes=b.moment_gap_minutes,
+    )
     out = proj.root / "timeline.json"
     out.write_text(tl.model_dump_json(indent=1))
 
     by_id = {m.id: m for m in media}
+    src = f"brief {brief_path.name}" if brief_path.exists() else "defaults"
     t = Table(title=f"{proj.name}: {len(tl.segments)} shots over {bars} bars at {music.tempo_bpm} BPM "
-                    f"(song {tl.song.start:.1f}s-{tl.song.end:.1f}s)")
+                    f"(song {tl.song.start:.1f}s-{tl.song.end:.1f}s) · {preset_name}, hook={hook}, closer={closer} "
+                    f"[{src}]")
     for col in ["#", "at", "beats", "clip", "in", "framing", "score"]:
         t.add_column(col, justify="right")
     for (seg, f0, f1) in tl.segment_frames():

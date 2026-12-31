@@ -2,13 +2,19 @@
 
 1. Window: the best N-bar stretch of the song. It starts on a downbeat, prefers a phrase boundary
    (every 4 bars), and scores high on energy and a strong first hit.
-2. Slots: cut positions on the grid. The `story` preset (from Tad's reference edits) uses 1-bar
-   shots in busier stretches and 2-bar shots in calmer ones. `hype` uses 2-beat and 1-bar shots.
+2. Slots: cut positions on the grid (rules in docs/EDITING-GUIDE.md).
+   - `short-highlights` (Shorts): 4-beat shots, 2+2 in the loudest bars (alternating, never every
+     bar), 8-beat holds only across two quiet bars inside one phrase. Bar 1 is the hook.
+   - `story` (full-song, from Tad's long-form reference edits): 1-2 bar shots.
+   - `hype`: 2-beat and 1-bar shots.
 3. Assignment: monotonic dynamic programming over candidate units in capture order (skipping
-   allowed), so the edit tells the trip in sequence. Long shots are split into chunks so one clip
-   can supply several shots, with a penalty for back-to-back chunks of the same clip. Each score
-   adds the best window's quality, a motion-vs-music energy match, and a bonus for slow-mo hero
-   shots on loud slots.
+   allowed), so the edit moves through the trip in sequence. With `hook=best`, slot 0 is a cold
+   open: the strongest shot, taken out of order, and its clip isn't reused. Long shots are split
+   into chunks so one clip can supply several shots. Back-to-back picks from the same clip, or the
+   same activity (a time/GPS cluster), pay a penalty, so the montage shows many different things.
+   Each score adds the best window's quality, a motion-vs-music energy match, a slow-mo bonus on
+   slots of a bar or more (and a penalty on shorter ones), and, with `closer=calm`, a bonus for a
+   calm final shot.
 4. Each pick gets its in-point (best window), a 9:16 framing (crop that follows the subject, or the
    whole frame on a blurred fill when the subject is too wide or it's a crowd), and the top 3
    alternates for the studio.
@@ -19,6 +25,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import numpy as np
 
@@ -78,11 +85,41 @@ def pick_window(music: MusicAnalysis, bars: int) -> int:
     return best
 
 
-def make_slots(music: MusicAnalysis, b0: int, bars: int, preset: str = "story") -> list[Slot]:
+def make_slots(music: MusicAnalysis, b0: int, bars: int, preset: str = "story", hold_beats: int = 8,
+               flurry_beats: int = 2) -> list[Slot]:
     beats = np.asarray(music.beats)
     energy = np.asarray(music.beat_energy)
     bpb = music.beats_per_bar
     end = b0 + bars * bpb
+
+    def slot(b: int, size: int) -> Slot:
+        return Slot(b, size, float(beats[b + size] - beats[b]), float(energy[b : b + size].mean()))
+
+    if preset == "short-highlights":
+        bar_e = np.array([energy[b0 + k * bpb : b0 + (k + 1) * bpb].mean() for k in range(bars)])
+        hi, lo = np.percentile(bar_e, 65), np.percentile(bar_e, 30)
+        slots, k, flurry = [], 0, False
+        while k < bars:
+            b = b0 + k * bpb
+            if k == 0:  # the hook gets a full bar
+                slots.append(slot(b, bpb))
+                k += 1
+            elif bar_e[k] >= hi:  # loud: alternate a split bar (2+2) and a whole bar, never metronomic
+                flurry = not flurry
+                if flurry and flurry_beats < bpb and bpb % flurry_beats == 0:
+                    slots += [slot(b + o, flurry_beats) for o in range(0, bpb, flurry_beats)]
+                else:
+                    slots.append(slot(b, bpb))
+                k += 1
+            elif (hold_beats >= 2 * bpb and k + 1 < bars and bar_e[k] <= lo and bar_e[k + 1] <= lo
+                  and (k + 1) % 4 != 0):  # two quiet bars inside one phrase: an 8-beat hold
+                slots.append(slot(b, 2 * bpb))
+                k += 2
+            else:
+                slots.append(slot(b, bpb))
+                k += 1
+        return slots
+
     calm = np.percentile(energy[b0:end], 40)
     slots, b = [], b0
     while b < end:
@@ -91,9 +128,36 @@ def make_slots(music: MusicAnalysis, b0: int, bars: int, preset: str = "story") 
         else:
             size = bpb if energy[b : b + 2 * bpb].mean() >= calm else 2 * bpb
         size = min(size, end - b)
-        slots.append(Slot(b, size, float(beats[b + size] - beats[b]), float(energy[b : b + size].mean())))
+        slots.append(slot(b, size))
         b += size
     return slots
+
+
+def moments(media: list[MediaRef], gap_minutes: float = 3.0, gap_meters: float = 150.0) -> dict[str, int]:
+    """Cluster clips into activities: a new activity starts after a time gap or a move in place."""
+    out, last, mid = {}, None, -1
+    for m in media:  # capture order
+        new = last is None or m.created is None or last.created is None
+        if not new:
+            dt = abs((_aware(m.created) - _aware(last.created)).total_seconds()) / 60
+            new = dt > gap_minutes or _meters(last, m) > gap_meters
+        if new:
+            mid += 1
+        out[m.id] = mid
+        last = m
+    return out
+
+
+def _aware(dt: datetime) -> datetime:
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _meters(a: MediaRef, b: MediaRef) -> float:
+    if None in (a.lat, a.lon, b.lat, b.lon):
+        return 0.0
+    la1, lo1, la2, lo2 = map(math.radians, (a.lat, a.lon, b.lat, b.lon))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371000 * math.asin(math.sqrt(h))
 
 
 class Scorer:
@@ -193,15 +257,22 @@ def plan(
     bars: int = 16,
     preset: str = "story",
     downbeat_shift: int = 0,
+    hook: str = "first",
+    closer: str = "any",
+    hold_beats: int = 8,
+    flurry_beats: int = 2,
+    moment_gap_minutes: float = 3.0,
 ) -> Timeline:
     # downbeat_shift: move the whole grid by N beats when the tracker picked the wrong beat as "1"
     b0 = pick_window(music, bars) + downbeat_shift
     if b0 < 0 or b0 + bars * music.beats_per_bar >= len(music.beats):
         raise ValueError("downbeat_shift moves the window outside the song")
-    slots = make_slots(music, b0, bars, preset)
+    slots = make_slots(music, b0, bars, preset, hold_beats, flurry_beats)
     clips = [m for m in media if m.id in analyses]  # already in capture order from ingest
     scorer = Scorer(analyses)
     curves = {m.id: scorer.curve(analyses[m.id]) for m in clips}
+    activity = moments(clips, moment_gap_minutes)
+    bpb = music.beats_per_bar
 
     # Candidate units: each shot, split into chunks so a long clip can supply more than one shot
     # (fast presets need more shots than there are clips). Units stay in capture order.
@@ -215,36 +286,56 @@ def plan(
     if len(units) < len(slots):
         raise ValueError(f"{len(slots)} slots but only {len(units)} usable shots; use fewer bars or more clips")
 
-    loud = float(np.median([sl.energy for sl in slots]))
     n, u = len(slots), len(units)
     score = np.full((u, n), -math.inf)
     picks: dict[tuple[int, int], Pick] = {}
     for j, (m, rng) in enumerate(units):
         a = analyses[m.id]
+        level = scorer.motion_level[m.id]
         for i, sl in enumerate(slots):
             # chunks are only a selection unit: the window may run past the chunk end within the shot
             shot = next(sh for sh in a.shots if sh[0] <= rng[0] < sh[1])
             pk = Scorer.best_window(curves[m.id], a.sample_fps, [(rng[0], max(rng[1], min(shot[1], rng[0] + sl.seconds + HEAD_TRIM + TAIL_TRIM)))], sl.seconds)
             if pk is None:
                 continue
-            bonus = 0.4 * (1 - abs(sl.energy - scorer.motion_level[m.id]))
-            if m.slowmo_factor > 1 and sl.energy >= loud:
-                bonus += 0.6
+            bonus = 0.4 * (1 - abs(sl.energy - level))
+            if m.slowmo_factor > 1:  # slow-mo needs time to read
+                bonus += 0.6 if sl.beats >= bpb else -0.6
+            if closer == "calm" and i == n - 1:
+                bonus += 0.5 * (1 - level)
             score[j, i] = pk.quality + bonus
             picks[(j, i)] = pk
 
-    # Monotonic alignment: best[i, j] = slot i takes unit j, units strictly increasing in capture
-    # order; back-to-back chunks of the same clip pay a penalty so the edit keeps moving.
-    same_clip_penalty = 1.5  # reuse is necessarily back-to-back (units are in capture order)
+    # Cold open: slot 0 gets the strongest shot from anywhere in the trip; its clip isn't reused.
+    first_dp = 0
+    hook_unit = None
+    if hook == "best":
+        hook_score = score[:, 0] + 0.5 * np.array([scorer.motion_level[m.id] for m, _ in units])
+        hook_unit = int(hook_score.argmax())
+        if not math.isfinite(hook_score[hook_unit]):
+            raise ValueError("no clip can fill the hook slot")
+        hook_media = units[hook_unit][0].id
+        for j, (m, _) in enumerate(units):
+            if m.id == hook_media:
+                score[j, 1:] = -math.inf
+        first_dp = 1
+
+    # Monotonic alignment over the remaining slots: best[i, j] = slot i takes unit j, units strictly
+    # increasing in capture order. Back-to-back picks from one clip, or one activity, are penalized.
+    same_clip_penalty = 1.5  # reuse of a clip is necessarily back-to-back (units are in capture order)
+    same_activity_penalty = 0.5
     media_idx = np.array([clips.index(m) for m, _ in units])
+    act_idx = np.array([activity[m.id] for m, _ in units])
     best = np.full((n, u), -math.inf)
     back = np.full((n, u), -1, int)
-    best[0] = score[:, 0]
-    for i in range(1, n):
-        for j in range(i, u):
+    best[first_dp] = score[:, first_dp]
+    for i in range(first_dp + 1, n):
+        for j in range(i - first_dp, u):
             if not math.isfinite(score[j, i]):
                 continue
-            prev = best[i - 1, :j] - same_clip_penalty * (media_idx[:j] == media_idx[j])
+            same_clip = media_idx[:j] == media_idx[j]
+            same_act = (act_idx[:j] == act_idx[j]) & ~same_clip
+            prev = best[i - 1, :j] - same_clip_penalty * same_clip - same_activity_penalty * same_act
             if not len(prev):
                 continue
             k = int(prev.argmax())
@@ -255,9 +346,11 @@ def plan(
     if not math.isfinite(best[n - 1, j]):
         raise ValueError("no feasible assignment: clips too short for the slots")
     chosen = [0] * n
-    for i in range(n - 1, -1, -1):
+    for i in range(n - 1, first_dp - 1, -1):
         chosen[i] = j
         j = back[i, j]
+    if hook_unit is not None:
+        chosen[0] = hook_unit
 
     aspect = fmt.width / fmt.height
     segments = []
@@ -268,7 +361,7 @@ def plan(
         alt_best: dict[str, Candidate] = {}
         for k in range(u):
             mk = units[k][0]
-            if mk.id == m.id or (k, i) not in picks:
+            if mk.id == m.id or (k, i) not in picks or not math.isfinite(score[k, i]):
                 continue
             c = Candidate(media_id=mk.id, src_in=picks[(k, i)].src_in, score=round(float(score[k, i]), 3))
             if mk.id not in alt_best or c.score > alt_best[mk.id].score:
