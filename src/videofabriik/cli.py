@@ -162,5 +162,123 @@ def analyze_clips(project: Path, force: bool = False, review: bool = True) -> No
         console.print(f"review sheet -> {out}")
 
 
+MUSIC_STYLES = {
+    # Descriptions of a style, not of any particular song.
+    "electroswing": {
+        "caption": (
+            "electro swing, vintage 1930s big band swing sampled over a modern house groove, punchy "
+            "four-on-the-floor kick, crisp claps and hi-hats, walking upright bass, brass section stabs, "
+            "muted trumpet riffs, clarinet lead melody, ragtime piano chops, vinyl crackle, playful, "
+            "upbeat, danceable, instrumental"
+        ),
+        "bpm": 125,
+    },
+}
+
+
+@app.command("gen-music")
+def gen_music(
+    out: Path,
+    style: str | None = typer.Option(None, help=f"built-in style: {', '.join(MUSIC_STYLES)}"),
+    caption: str | None = typer.Option(None, help="free-text style description (overrides --style)"),
+    bpm: int | None = None,
+    key: str = "",
+    duration: float = 60.0,
+    seeds: str = typer.Option("-1", help="comma-separated seeds, one track each (e.g. 1,2,3); -1 = random"),
+    name: str | None = None,
+    lm: str | None = typer.Option(None, help="enable ACE-Step's planner LM, e.g. acestep-5Hz-lm-0.6B"),
+    quantization: str | None = typer.Option(None, help="int8_weight_only cuts model memory ~4x"),
+) -> None:
+    """Generate instrumental music with ACE-Step 1.5 (MIT; outputs usable commercially). CPU works, slowly."""
+    import subprocess
+
+    py = config.REPO_ROOT / "tools" / "ace-step" / ".venv" / "bin" / "python"
+    if not py.exists():
+        raise typer.BadParameter("ACE-Step isn't installed; run scripts/install-acestep.sh")
+    preset = MUSIC_STYLES.get(style or "", {})
+    cap = caption or preset.get("caption")
+    if not cap:
+        raise typer.BadParameter("give --style or --caption")
+    bpm = bpm or preset.get("bpm")
+    cmd = [str(py), str(config.REPO_ROOT / "scripts" / "acestep_generate.py"), "--caption", cap,
+           "--duration", str(duration), "--out", str(out), "--name", name or style or "track",
+           "--seeds", *[x.strip() for x in seeds.split(",") if x.strip()]]
+    if bpm:
+        cmd += ["--bpm", str(bpm)]
+    if key:
+        cmd += ["--key", key]
+    if lm:
+        cmd += ["--lm", lm]
+    if quantization:
+        cmd += ["--quantization", quantization]
+    subprocess.run(cmd, check=True)
+
+
+@app.command("plan")
+def plan_cmd(
+    project: Path,
+    song: Path,
+    bars: int = typer.Option(16, help="length of the edit in bars (16 bars ≈ 31 s at 125 BPM)"),
+    preset: str = typer.Option("story", help="story (1-2 bar shots) | hype (2-beat and 1-bar shots)"),
+    fmt: str = typer.Option("short", "--format", help="short (1080x1920) | full (1920x1080)"),
+    downbeat_shift: int = typer.Option(0, help="shift the cut grid N beats if cuts don't feel like they're on '1'"),
+) -> None:
+    """Auto-cut: pick the song window, lay slots on the beat grid, assign clips in capture order."""
+    from .analysis.clips import analyze_project
+    from .analysis.music import MusicAnalysis, analyze_song
+    from .project import Project
+    from .timeline.planner import FORMATS
+    from .timeline.planner import plan as make_plan
+
+    proj = Project(project)
+    media = proj.load_media()
+    analyses = analyze_project(proj)
+    cache = proj.analysis_dir / "music" / f"{song.stem}.json"
+    if cache.exists():
+        music = MusicAnalysis.model_validate_json(cache.read_text())
+    else:
+        with console.status("tracking beats…"):
+            music = analyze_song(song)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(music.model_dump_json())
+    tl = make_plan(music, str(song.resolve()), media, analyses, FORMATS[fmt], bars=bars, preset=preset,
+                   downbeat_shift=downbeat_shift)
+    out = proj.root / "timeline.json"
+    out.write_text(tl.model_dump_json(indent=1))
+
+    by_id = {m.id: m for m in media}
+    t = Table(title=f"{proj.name}: {len(tl.segments)} shots over {bars} bars at {music.tempo_bpm} BPM "
+                    f"(song {tl.song.start:.1f}s-{tl.song.end:.1f}s)")
+    for col in ["#", "at", "beats", "clip", "in", "framing", "score"]:
+        t.add_column(col, justify="right")
+    for (seg, f0, f1) in tl.segment_frames():
+        m = by_id[seg.media_id]
+        framing = f"{seg.crop.mode} {seg.crop.cx:.2f}" if seg.crop else "-"
+        t.add_row(seg.id, f"{f0 / tl.format.fps:.2f}s", f"{(f1 - f0) / tl.format.fps * music.tempo_bpm / 60:.0f}",
+                  m.name + (" (slow-mo)" if m.slowmo_factor > 1 else ""), f"{seg.src_in:.1f}s", framing,
+                  f"{seg.score:.2f}")
+    console.print(t)
+    console.print(f"timeline -> {out}")
+
+
+@app.command("render")
+def render_cmd(project: Path, out: Path | None = None, workers: int = 6) -> None:
+    """Render timeline.json to an MP4 (segments in parallel, exact frame counts, song mixed in)."""
+    from datetime import datetime
+
+    from .project import Project
+    from .render.ffmpeg_render import render
+    from .timeline.model import Timeline
+
+    proj = Project(project)
+    tl = Timeline.model_validate_json((proj.root / "timeline.json").read_text())
+    media = {m.id: m for m in proj.load_media()}
+    out = out or proj.renders_dir / f"{tl.format.name}_{datetime.now():%Y%m%d_%H%M%S}.mp4"
+    with console.status("rendering…") as status:
+        render(tl, media, out, workers=workers,
+               on_progress=lambda d, n: status.update(f"rendered {d}/{n} segments…"))
+    console.print(f"render -> {out}")
+
+
 if __name__ == "__main__":
     app()

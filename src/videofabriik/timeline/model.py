@@ -48,6 +48,8 @@ class Crop(BaseModel):
     cx: float = 0.5
     cy: float = 0.5
     zoom: float = 1.0  # 1.0 = largest window of the target aspect that fits the source
+    # "fit" = whole frame scaled to width over a blurred fill, for subjects wider than the crop window
+    mode: Literal["crop", "fit"] = "crop"
 
 
 class Candidate(BaseModel):
@@ -66,6 +68,7 @@ class Segment(BaseModel):
     transition_in: Literal["cut", "dissolve", "dip"] = "cut"
     transition_beats: float = 0.0
     locked: bool = False  # pinned by the user; the planner won't replace it
+    score: float = 0.0  # planner's score for this pick (for debugging and the studio)
     alternates: list[Candidate] = Field(default_factory=list)  # ranked swaps for the studio
 
 

@@ -26,7 +26,17 @@ uv run vf analyze-song song.mp3                 # beats, downbeats, tempo, per-b
 uv run vf study-reference edit.mp4 [--audio a]  # how an existing edit's cuts sit on the beat grid
 uv run vf ingest work/<project>                 # catalog work/<project>/clips + 540p all-intra proxies
 uv run vf analyze-clips work/<project>          # per-clip quality/motion/people curves + review/clips.jpg
+uv run vf gen-music work/<project>/music --style electroswing --seeds 1,2,3   # AI soundtrack (see below)
 ```
+
+### Generated soundtracks (optional)
+
+`vf gen-music` drives [ACE-Step 1.5](https://github.com/ACE-Music/ACE-Step-1.5) (MIT; its model card
+says generated music may be used commercially). It runs in its own environment under
+`tools/ace-step` (install it with `./scripts/install-acestep.sh`; the weights, ~10 GB, download on
+first use). It runs on CPU, slowly; a GPU box is far faster. Each track gets a `.json` sidecar with
+the model, license, prompt and seed, as provenance for anything you publish. Built-in styles are
+written as genre descriptions, never as a specific song or artist.
 
 A project is a folder under `work/` with the source clips in `clips/` (or point `--clips` anywhere,
 such as a folder on `C:`). Paths inside the project are stored relative, so a project folder can be

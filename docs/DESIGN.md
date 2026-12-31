@@ -168,6 +168,24 @@ handoff**, not through MCP:
 - **Not used**: madmom (its PyPI release is stuck on Python <3.10), allin1 (heavy deps:
   NATTEN plus madmom from git; worth revisiting for full-song structure), essentia (AGPL).
 
+### Soundtracks: ACE-Step 1.5 for generated music (optional)
+
+When there's no licensed song, `vf gen-music` generates an instrumental with
+[ACE-Step 1.5](https://github.com/ACE-Music/ACE-Step-1.5).
+
+- **License:** MIT, and its model card says generated music may be used commercially. That makes
+  the output usable in Arbory work videos, not just family ones.
+- **Isolation:** it runs in its own environment under `tools/ace-step`, because its PyTorch pins
+  differ from ours, and is called as a subprocess.
+- **Controls:** genre/instrument caption, BPM, key, duration, seed.
+- **Rejected:** MusicGen (weights are CC-BY-NC), Tencent SongGeneration (non-commercial), and
+  Stable Audio Open (47 s cap, mostly loops and effects, disputed commercial terms).
+- **Prompting:** built-in styles describe a genre (for example electro swing) rather than naming a
+  song or artist. Each track's `.json` sidecar records model, license, prompt and seed as
+  provenance.
+- **Speed:** CPU works but is slow; megamule's 7900 XTX (ROCm is supported upstream) would make it
+  near-instant.
+
 ### Clip analysis: TransNetV2 + OpenCV + torchvision (+ embeddings later)
 
 - **Shot boundaries: [TransNetV2](https://pypi.org/project/transnetv2-pytorch/)** (neural, MIT,
