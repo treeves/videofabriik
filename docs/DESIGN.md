@@ -325,6 +325,7 @@ chronological story order falls straight out of the metadata.
 - **Phase 4: extras.** megamule GPU batch jobs (AI upscaling of crops, RIFE, VLM shot tagging),
   SigLIP dedupe and search, vid.stab on shaky clips, titles and captions (libass) for Shorts, and
   optional Premiere MCP automation.
+- **Phase 5 (after the Shorts POC): mountain-bike podcast mode.** See section 9.
 
 ## 8. Open questions
 
@@ -337,3 +338,59 @@ chronological story order falls straight out of the metadata.
 4. **Source specs**: test-project-1 is all Samsung SDR (4K30 plus 240 fps slow-mo). Will other
    projects mix in iPhone HDR, drone, GoPro or DSLR footage?
 5. **Shorts length**: what's the target for these, 30 s or closer to 60?
+
+---
+
+## 9. Future requirement: mountain-bike podcast mode (after the POC)
+
+Recorded 2026-12-31. Not to be built until the Shorts POC is done.
+
+**What it is today.** "Arbory Digital Experiences // Update from the Forest"
+([playlist](https://www.youtube.com/playlist?list=PLFx9Cm5m8RhTE-wIeGNw9R1BJof7ZV7r1)): 22
+episodes so far, 3–19 min each (about 9 min on average). They're talked through while mountain
+biking, sometimes with guests, and shot on **2–3 mounted GoPros** that have to be synced and cut
+together by hand. That's the time sink.
+
+**Goal.** Drop the GoPro footage into a folder, and videofabriik produces the YouTube-ready edit,
+with **no Premiere step**. The only manual work left is final titling and export, if wanted, in a
+Linux editor (Kdenlive or DaVinci Resolve).
+
+**How it fits the architecture.** It reuses ingest and proxies, shake and motion analysis, the
+renderer and OTIO export. What's new is that the timeline is **driven by speech, not beats**.
+
+1. **Ingest, GoPro-aware.** Join chaptered files (`GX01xxxx`, `GX02xxxx`, …; GoPro splits around
+   4 GB) into one recording per camera. Read the embedded GPMF telemetry (GPS, speed, accelerometer,
+   gyro).
+2. **Multicam sync.** Cross-correlate the cameras' audio (every GoPro hears the same voice), using
+   camera clocks as a first guess, and correct drift over long takes.
+3. **Audio.** For each moment, pick the cleanest mic (or an external recorder, if one is used).
+   Apply wind-noise suppression and voice enhancement: DeepFilterNet on CPU, Resemble Enhance on
+   megamule's GPU, or Adobe Podcast Enhance as a manual round-trip like today. Normalize loudness
+   to −14 LUFS.
+4. **Transcript.** Whisper (faster-whisper, word timestamps) produces captions (SRT) and is the
+   backbone of the edit. Speaker diarization handles guest episodes.
+5. **Edit decisions.** Tighten dead air and false starts (adjustable), keep natural pauses, show the
+   face cam while you're talking, and cut to the POV/trail cam during pauses and at a steady rhythm
+   to keep it visual. Pick trail cutaways from telemetry (speed, g-force, descents), and avoid
+   cutting into shaky frames (the shake metric already exists).
+6. **Metadata.** YouTube chapters, title and description drafts from the transcript, using a local
+   LLM on megamule or Claude.
+7. **Output.** A direct 16:9 render ready to upload, plus an OTIO (or native `.kdenlive` MLT)
+   project for titling in Kdenlive or Resolve. Both import OTIO.
+8. **Entry points.** `vf podcast <folder>`, and a Claude Code skill in the repo (for example
+   `/mtb-podcast <folder>`) that runs the whole pipeline and reports what it decided.
+
+**Design implications to plan for now.**
+
+- The timeline model needs a second time base: frame-positioned, multitrack segments (camera angle
+  plus one audio track), with utterances as the snapping grid where montages use beats. The
+  beat-indexed model stays for montages; a shared base comes when this work starts.
+- This is the heaviest workload in the plan. Three cameras × 15 min of 4K is roughly 30 GB and
+  45 min of footage per episode. Proxies and transcription work on fw13 but take a while, so this
+  is the first real customer for megamule as a batch worker (VAAPI decode, Whisper, voice
+  enhancement on GPU).
+
+**Open questions for later.** Camera layout (which mount faces what, and is it consistent?),
+whether there's an external or wireless mic, whether guests ride along or call in, intro/outro
+templates and music beds, whether to keep silent riding stretches, Kdenlive vs Resolve, and burned-in
+captions vs uploaded SRT.
