@@ -109,3 +109,8 @@ class ShotLLM(Protocol):
     def pick_shots(self, request: str) -> ShotList:
         """request: the brief, slot grid and storyboard, as JSON text."""
         ...
+
+    def structured(self, system: str, text: str, schema: type, images: list[bytes] | None = None,
+                   effort: str = "medium"):
+        """Generic structured call (episode metadata, cut-in placement): returns a `schema` instance."""
+        ...

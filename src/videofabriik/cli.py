@@ -12,9 +12,15 @@ from rich.table import Table
 
 from . import config
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="videofabriik: beat-synced montages")
+app = typer.Typer(no_args_is_help=True, add_completion=False,
+                  help="videofabriik: beat-synced montages and editor-free episode jobs")
 console = Console()
 config.load_env()
+
+from .episode.cli import job_app, show_app
+
+app.add_typer(job_app, name="job")
+app.add_typer(show_app, name="show")
 
 
 @app.command()

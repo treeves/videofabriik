@@ -33,9 +33,19 @@ for enc in libx264 libx265 libsvtav1 aac; do
   fi
 done
 
+# Poppins (SIL OFL): the house font for titles, lower thirds and captions in episode jobs
+mkdir -p "$TOOLS/fonts"
+for w in Bold SemiBold Medium Regular; do
+  f="$TOOLS/fonts/Poppins-$w.ttf"
+  [[ -s "$f" ]] || curl -fsSL -o "$f" "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-$w.ttf"
+done
+[[ -s "$TOOLS/fonts/OFL-Poppins.txt" ]] || curl -fsSL -o "$TOOLS/fonts/OFL-Poppins.txt" \
+  "https://github.com/google/fonts/raw/main/ofl/poppins/OFL.txt"
+
 if ! command -v uv >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/uv" ]]; then
   echo ">> installing uv"
-  python3 -m pip install --user --quiet uv
+  # pip --user is refused on Debian/Ubuntu (PEP 668); the official installer works everywhere
+  python3 -m pip install --user --quiet uv 2>/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
 fi
 UV="$(command -v uv || echo "$HOME/.local/bin/uv")"
 

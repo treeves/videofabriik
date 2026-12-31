@@ -58,3 +58,12 @@ class GrokProvider:
 
     def pick_shots(self, request: str) -> ShotList:
         return self._parse(SHOTLIST_SYSTEM, [request], ShotList)
+
+    def structured(self, system_text: str, text: str, schema: type, images: list[bytes] | None = None,
+                   effort: str = "medium"):
+        from xai_sdk.chat import image
+
+        parts: list = [image(f"data:image/jpeg;base64,{base64.b64encode(j).decode()}", detail="high")
+                       for j in images or []]
+        parts.append(text)
+        return self._parse(system_text, parts, schema)

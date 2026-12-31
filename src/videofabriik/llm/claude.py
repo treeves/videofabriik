@@ -81,3 +81,12 @@ class ClaudeProvider:
 
     def pick_shots(self, request: str) -> ShotList:
         return self._parse(SHOTLIST_SYSTEM, [{"type": "text", "text": request}], ShotList, effort="high")
+
+    def structured(self, system: str, text: str, schema: type, images: list[bytes] | None = None,
+                   effort: str = "medium"):
+        """Any prompt -> a validated Pydantic object. images: JPEG bytes, shown before the text."""
+        content: list[dict] = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                             "data": base64.standard_b64encode(j).decode()}}
+                               for j in images or []]
+        content.append({"type": "text", "text": text})
+        return self._parse(system, content, schema, effort=effort)
