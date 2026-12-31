@@ -136,7 +136,7 @@ class TranscribeCfg(BaseModel):
 
 
 class AICfg(BaseModel):
-    provider: str | None = None    # claude | grok; None = skip the AI steps
+    provider: str | None = None    # cursor | claude | grok; None = skip the AI steps
     model: str | None = None
     effort: str | None = None
 

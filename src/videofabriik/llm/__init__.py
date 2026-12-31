@@ -1,7 +1,7 @@
 """AI backends for the shot storyboard and shot list. Pick one per project in brief.yaml:
 
     ai:
-      provider: grok     # grok (xAI) | claude (Anthropic)
+      provider: cursor   # cursor (Cursor pool) | grok (xAI API) | claude (Anthropic)
       model: grok-4.7    # optional; each provider has a default
 
 Adding a backend: implement the ShotLLM protocol in llm/<name>.py, using that vendor's own SDK
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from .base import LLMError, ShotDescription, ShotList, ShotLLM, ShotPick
 
-PROVIDERS = ("claude", "grok")
+PROVIDERS = ("claude", "cursor", "grok")
 
 
 def get_provider(name: str, model: str | None = None, effort: str | None = None) -> ShotLLM:
@@ -20,6 +20,10 @@ def get_provider(name: str, model: str | None = None, effort: str | None = None)
         from .claude import ClaudeProvider
 
         return ClaudeProvider(model, effort)
+    if name == "cursor":
+        from .cursor import CursorProvider
+
+        return CursorProvider(model, effort)
     if name == "grok":
         from .grok import GrokProvider
 

@@ -192,7 +192,8 @@ handoff**, not through MCP:
 
 Layers 2–3 of the editing guide (shot descriptions, shot picking) go through one provider contract
 (`llm/base.py`), with an adapter per vendor using that vendor's own SDK: `llm/claude.py`
-(Anthropic, default `claude-opus-5-6`) and `llm/grok.py` (xAI, default `grok-4.7`). The eventual
+(Anthropic, default `claude-opus-5-6`), `llm/cursor.py` (Grok Build SDK, default `grok-4.7`,
+Cursor pool), and `llm/grok.py` (xAI API, default `grok-4.7`). The eventual
 use is half personal, half business, so `brief.yaml` picks the backend per project (`ai.provider`).
 
 - **Same question, same shape:** both get identical prompts and schemas, so results are comparable,
@@ -203,8 +204,8 @@ use is half personal, half business, so `brief.yaml` picks the backend per proje
 - **Cost:** a project like test-project-1 (18 clips) is roughly 60–70k input tokens for the
   storyboard plus ~10k for a shot list. On Claude Opus 5.6 that's well under a dollar; Grok's
   pricing is on xAI's side.
-- **Credentials:** Claude reads an `ant auth login` profile or `ANTHROPIC_API_KEY`; Grok reads
-  `XAI_API_KEY`.
+- **Credentials:** Cursor reads `CURSOR_API_KEY` (included Cursor pool); Claude reads an
+  `ant auth login` profile or `ANTHROPIC_API_KEY`; Grok reads `XAI_API_KEY` (paid xAI API).
 
 ### Clip analysis: TransNetV2 + OpenCV + torchvision (+ embeddings later)
 

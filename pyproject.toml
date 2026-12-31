@@ -29,6 +29,7 @@ dependencies = [
     "python-dotenv>=1.2.5",
     "faster-whisper>=1.2.1",
     "yt-dlp>=2026.12.12",
+    "cursor-sdk>=1.6.0",
 ]
 
 [project.optional-dependencies]

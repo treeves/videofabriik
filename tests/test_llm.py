@@ -113,10 +113,56 @@ def test_planner_follows_shot_list_picks_and_falls_back_when_a_clip_cannot_fit()
 
 
 def test_providers_explain_missing_credentials(monkeypatch, tmp_path):
-    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "XAI_API_KEY"):
+    for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "XAI_API_KEY", "CURSOR_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))  # no ant profile either
     with pytest.raises(LLMError, match="ant auth login"):
         get_provider("claude")
     with pytest.raises(LLMError, match="XAI_API_KEY"):
         get_provider("grok")
+    with pytest.raises(LLMError, match="CURSOR_API_KEY"):
+        get_provider("cursor")
+
+
+def test_cursor_provider_parses_structured_output(monkeypatch):
+    from videofabriik.llm.cursor import CursorProvider
+
+    monkeypatch.setenv("CURSOR_API_KEY", "cursor_test")
+    import cursor_sdk  # noqa: F401  (the adapter imports Agent from here at call time)
+
+    class _Result:
+        status = "finished"
+        result = ""
+        error_code = None
+        error_message = None
+
+        def __init__(self):
+            self.structured_output = {"reply": "Ride on", "words": 2}
+
+    class _Run:
+        def wait(self):
+            return _Result()
+
+    class _Agent:
+        def send(self, message, options=None):
+            assert options is not None and options.output_schema["type"] == "object"
+            assert "Answer briefly." in message and "Say hello." in message
+            return _Run()
+
+        def close(self):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _Ping(__import__("pydantic").BaseModel):
+        reply: str
+        words: int
+
+    monkeypatch.setattr("cursor_sdk.Agent.create", lambda options: _Agent())
+    llm = CursorProvider()
+    got = llm.structured("Answer briefly.", "Say hello.", _Ping)
+    assert got.reply == "Ride on" and got.words == 2

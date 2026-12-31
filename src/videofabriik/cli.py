@@ -270,7 +270,7 @@ def _provider(s, provider: str | None, model: str | None):
 @app.command("storyboard")
 def storyboard_cmd(
     project: Path,
-    provider: Annotated[str | None, typer.Option(help="claude | grok (default: brief ai.provider)")] = None,
+    provider: Annotated[str | None, typer.Option(help="claude | cursor | grok (default: brief ai.provider)")] = None,
     model: Annotated[str | None, typer.Option(help="model override")] = None,
     force: bool = False,
 ) -> None:
@@ -299,7 +299,7 @@ def storyboard_cmd(
 def shotlist_cmd(
     project: Path,
     song: Path,
-    provider: Annotated[str | None, typer.Option(help="claude | grok (default: brief ai.provider)")] = None,
+    provider: Annotated[str | None, typer.Option(help="claude | cursor | grok (default: brief ai.provider)")] = None,
     model: Annotated[str | None, typer.Option(help="model override")] = None,
     downbeat_shift: int = typer.Option(0, help="same as vf plan; the grid must match"),
 ) -> None:

@@ -247,7 +247,7 @@ intro: null          # {{file: kit/intro.mp4, src_in: 0, src_out: 5.8, sfx: [{{f
 logo_bug: null       # {{file: kit/logo-bug.png, corner: top-left, width: 0.045}}
 music: {{file: null}}  # kit/music/bed.mp3
 glossary: []
-ai: {{provider: null}}  # claude | grok
+ai: {{provider: null}}  # cursor | claude | grok
 """
 
 
@@ -297,7 +297,7 @@ def show_ai_check(show: str = "update-from-the-forest", provider: str = "", mode
     s = load_show(show)
     name = provider or s.ai.provider
     if not name:
-        console.print("[red]no AI provider[/]: set `ai: {provider: grok}` in show.yaml (or pass --provider)")
+        console.print("[red]no AI provider[/]: set `ai: {provider: cursor}` in show.yaml (or pass --provider)")
         raise typer.Exit(1)
     try:
         llm = get_provider(name, model or s.ai.model, s.ai.effort)

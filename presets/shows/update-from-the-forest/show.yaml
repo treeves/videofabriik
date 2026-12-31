@@ -67,7 +67,7 @@ fixes:
   "arbori digital": "Arbory Digital"
   "a e m": "AEM"
 
-ai: {provider: grok, model: grok-4.7}   # key: XAI_API_KEY in the repo .env (gitignored)
+ai: {provider: cursor, model: grok-4.7}   # key: CURSOR_API_KEY in the repo .env (gitignored); Cursor pool
 
 output: {height: 1440, codec: h264, crf: 22, preset: veryfast}
 

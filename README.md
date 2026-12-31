@@ -56,14 +56,18 @@ uv run vf export work/<project>                  # -> exports/*.xml (Premiere, w
 
 ### AI backends (storyboard and shot list)
 
-Each project's `brief.yaml` picks `ai.provider: claude` or `grok`. Credentials:
+Each project's `brief.yaml` picks `ai.provider: cursor`, `claude`, or `grok`. Personal work uses
+**Cursor** (`cursor-sdk`, model `grok-4.7`) so the calls stay on the included Cursor pool.
+Credentials:
 
 ```bash
+# Cursor user API key from the dashboard (Integrations / API Keys). Bills the Cursor pool.
+export CURSOR_API_KEY=…
 ant auth login        # Claude; or set ANTHROPIC_API_KEY. ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-export XAI_API_KEY=…  # Grok; create a key at https://console.x.ai
+export XAI_API_KEY=…  # optional paid xAI API, only for provider: grok
 ```
 
-Keys can also go in a `.env` file at the repo root (gitignored), e.g. `XAI_API_KEY=…`.
+Keys can also go in a `.env` file at the repo root (gitignored), e.g. `CURSOR_API_KEY=…`.
 
 Without a storyboard or shot list, `vf plan` still works on its own scores.
 

@@ -146,7 +146,7 @@ def examples(ep: Episode, n: int = 8) -> str:
 def provider_for(ep: Episode):
     cfg = ep.show.ai
     if not cfg.provider:
-        return None, "no AI provider set (show.yaml or job.yaml `ai: {provider: grok|claude}`)"
+        return None, "no AI provider set (show.yaml or job.yaml `ai: {provider: cursor|grok|claude}`)"
     from ..llm import LLMError, get_provider
 
     try:

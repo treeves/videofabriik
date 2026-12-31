@@ -104,7 +104,7 @@ fixes: {"adapt to": "adaptTo()"}                   # transcript corrections (add
 
 # any show setting can be overridden per episode:
 music: {intro_seconds: 60}
-ai: {provider: grok}
+ai: {provider: cursor}
 ```
 
 Phrases are matched fuzzily and in order: the second grab that says "Munich" finds the next
@@ -127,13 +127,15 @@ The forest show file is the reference; every key has a default. The parts you wi
 - `audio.chain`: `light` for lav mics (high-pass, gentle denoise, compressor, de-ess); a source
   file named like `*esv2*` or `*enhanced*` (Adobe Podcast output) is taken as already clean.
 - `transcribe.model`: `large-v3-turbo` (default), `distil-large-v3` or `medium.en` for speed.
-- `ai.provider`: `claude` or `grok` for cut-in placement and YouTube packaging; leave null to
+- `ai.provider`: `cursor`, `claude`, or `grok` for cut-in placement and YouTube packaging; leave null to
   use the template.
 
 ## AI: Grok writes the titles and places the grabs
 
-Shows pick an AI provider in show.yaml; Update from the Forest uses **Grok** (`ai: {provider: grok,
-model: grok-4.7}`, xAI's official `xai-sdk`). Claude works the same way with `provider: claude`.
+Shows pick an AI provider in show.yaml; Update from the Forest uses **Cursor** (`ai: {provider: cursor,
+model: grok-4.7}`, the Grok Build SDK `cursor-sdk`). Those calls bill the included Cursor pool, the
+same as the IDE. Claude works the same way with `provider: claude`. The paid xAI API remains
+available as `provider: grok`.
 
 | step | when | what the model gets | what it decides |
 |---|---|---|---|
@@ -151,25 +153,25 @@ model: grok-4.7}`, xAI's official `xai-sdk`). Claude works the same way with `pr
 - Without a key the job still finishes: unplaced cut-ins try a text match of `about:` against the
   transcript (and are skipped with a warning if it fails), the title card shows "EP n" alone, and
   `youtube.md` comes from a template built from your notes and links.
-- Cost: one prep call and one metadata call per episode, roughly 10-15k tokens in and 1-2k out:
-  a few cents at grok-4.7's $2 / $6 per million tokens.
+- Cost: one prep call and one metadata call per episode. On `provider: cursor` that draws from the
+  included Cursor pool. Transcription stays local (`faster-whisper`).
 
 ### Setting up the key
 
-The pipeline calls the xAI API directly, so it needs an API key from https://console.x.ai (billed
-per token by xAI; a Cursor or Grok app subscription does not cover API calls). Put it in the repo's
-gitignored `.env` on every box that runs jobs (`.env.example` shows the format):
+The default path uses a Cursor user API key (`CURSOR_API_KEY`), which bills the included Cursor
+pool. Put it in the repo's gitignored `.env` on every box that runs jobs (`.env.example` shows the
+format):
 
 ```bash
 # on fw13 and on baymax, in ~/git/treeves/videofabriik
-cp .env.example .env && $EDITOR .env        # XAI_API_KEY=xai-...
+cp .env.example .env && $EDITOR .env        # CURSOR_API_KEY=cursor_...
 uv run vf show ai-check                     # one tiny call: proves key, model and SDK
 ```
 
 Then the verification job: Ep20 with no title and every grab described only in words.
 
 ```bash
-uv run vf job check 2026-09-06-ep20-ai      # should say "AI: grok (grok-4.7) writes the packaging and
+uv run vf job check 2026-09-06-ep20-ai      # should say "AI: cursor (grok-4.7) writes the packaging and
                                             #  the on-screen title and places 7 cut-ins"
 uv run vf job run 2026-09-06-ep20-ai --until plan   # ~1 min: Grok titles it and places the grabs
 uv run vf job run 2026-09-06-ep20-ai                # render + packaging (~25 min on baymax)
