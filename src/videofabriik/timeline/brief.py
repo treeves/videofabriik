@@ -19,6 +19,15 @@ class Pacing(BaseModel):
     hold_beats: int = 8  # longest allowed shot
 
 
+class AI(BaseModel):
+    """Which backend describes the shots and picks the shot list (llm/). Personal projects default
+    to Grok and business projects to Claude, by choice in each brief; vf flags can override."""
+
+    provider: Literal["claude", "grok"] = "claude"
+    model: str | None = None  # None = the provider's default (claude-opus-5-6 / grok-4.7)
+    effort: str | None = None  # shot-list reasoning effort; provider-specific values
+
+
 class Brief(BaseModel):
     intent: str = ""
     format: Literal["short", "full"] = "short"
@@ -28,6 +37,7 @@ class Brief(BaseModel):
     hook: Literal["best", "first"] = "best"
     closer: Literal["calm", "any"] = "calm"
     moment_gap_minutes: float = 3.0
+    ai: AI = Field(default_factory=AI)
 
     @property
     def resolved_preset(self) -> str:

@@ -11,3 +11,6 @@ pacing:
 hook: best               # best = cold open on the strongest shot | first = strict capture order
 closer: calm             # calm = prefer a resolving final shot | any
 moment_gap_minutes: 3    # clips further apart than this (or >150 m) count as different activities
+ai:
+  provider: claude       # claude (Anthropic) | grok (xAI): who describes shots and picks the shot list
+  # model: claude-opus-5-6   # optional; defaults: claude-opus-5-6, grok-4.7
