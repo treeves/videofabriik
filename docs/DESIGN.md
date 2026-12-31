@@ -206,12 +206,30 @@ When there's no licensed song, `vf gen-music` generates an instrumental with
 - Phase 4: SigLIP embeddings, so it can skip near-duplicate shots and support text search
   ("shots with mountains").
 
-### Interchange: OpenTimelineIO
+### Interchange: FCP7 XML for Premiere, OTIO for everyone else
 
-`opentimelineio` + `otio-fcp-adapter` (both Apache-2.0). Export writes `.otio` and `.xml` side by
-side. Media paths are mapped for Windows (`/mnt/c/...` → `C:\...`, WSL paths →
-`\\wsl.localhost\Fedora\...`). **Keep clip folders on the C: drive** so Premiere reads originals at
-full speed. Proxies and caches live on the WSL disk.
+`vf export` writes both files side by side into `work/<project>/exports/`:
+
+| | FCP7 XML (`.xml`, written directly) | OTIO (`.otio`, `opentimelineio`) |
+|---|---|---|
+| Opens in | Premiere (any version), Resolve, Kdenlive | Premiere 26.2+, Resolve, Kdenlive |
+| Sequence size and rate | yes (1080×1920 or 1920×1080, exact 30p) | metadata only; set by the NLE |
+| Cuts, source in/out, song on A1 | yes | yes |
+| 9:16 framing | **yes**, as Basic Motion scale and center | no OTIO standard; kept in clip metadata |
+| Beat markers | names (`Bar N` on downbeats, `beat`) | names plus colors (green bars, blue beats) |
+| Not carried | blurred fill behind "fit" shots (marked), loudness, fades | same, plus framing |
+
+- **Basic Motion units:** Premiere's Scale 100 is the media's native pixel size. Center is the
+  offset in sequence pixels divided by the clip's *source* size, measured from the frame center.
+  This comes from several independent importer and exporter projects; whether it's right is part of
+  the Premiere 2027 test.
+- **Bar markers** follow the planner's bar grid (the one the cuts sit on), not the tracker's raw
+  downbeats. Every cut lands on a `Bar N` marker.
+- **Media paths:** mapped for Windows. `/mnt/c/...` becomes `C:\...`; WSL paths become
+  `\\wsl.localhost\<distro>\...`, which Windows apps open directly (checked from PowerShell).
+  `--map POSIX=WINDOWS` rewrites a prefix when the clips also live in a Windows folder.
+- **Speed:** keep clip folders on the C: drive for long full-song projects, so Premiere reads
+  originals at full speed. Proxies and caches stay on the WSL disk.
 
 ### Studio (fine-tuning app): FastAPI + React/Vite/TypeScript + wavesurfer.js
 
@@ -333,11 +351,11 @@ chronological story order falls straight out of the metadata.
 ## 7. Roadmap
 
 - **Phase 0 (done)**: repo, toolchain (`vf doctor` all green), music analysis, the reference-edit study on two edits, and the timeline model with tests.
-- **Phase 1: first Short from your clips, via the CLI.** *Mostly done (2026-12-31):* ingest and
+- **Phase 1: first Short from your clips, via the CLI.** *Done in code (2026-12-31):* ingest and
   proxies, clip analysis, song-window picking, the planner (`story` and `hype`), the 1080×1920
-  renderer, and generated soundtracks (`vf gen-music`). The first Short from test-project-1 has
-  13/13 cuts on their planned frames, all within ±33 ms of a beat. *Left:* the OTIO/FCP7 XML
-  export, tested on your Premiere 2027 install to de-risk Phase 3.
+  renderer, generated soundtracks (`vf gen-music`), and the FCP7 XML + OTIO export (`vf export`).
+  The first Short from test-project-1 has 13/13 cuts on their planned frames, all within ±33 ms of
+  a beat. *Open:* your import test in Premiere 2027 (media links, framing, markers).
 - **Phase 2: Studio.** The web app described above, for fine-tuning and re-rendering Shorts.
 - **Phase 3: full-song mode with Premiere finishing.** Section detection, chronological or location
   chapters, 16:9 cuts, and a solid Premiere handoff (beat, downbeat and chapter markers, linear

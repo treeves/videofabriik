@@ -42,6 +42,10 @@ class Project:
     def renders_dir(self) -> Path:
         return self._dir("renders")
 
+    @property
+    def exports_dir(self) -> Path:
+        return self._dir("exports")
+
     def clip_analysis_path(self, media_id: str) -> Path:
         d = self.analysis_dir / "clips"
         d.mkdir(parents=True, exist_ok=True)

@@ -285,6 +285,7 @@ def plan(
         song=SongRef(path=song_path, start=music.beats[b0], end=music.beats[end_beat], fade_out=bar_seconds),
         beats=music.beats,
         downbeats=music.downbeats,
+        beats_per_bar=music.beats_per_bar,
         segments=segments,
         end_beat=end_beat,
         downbeat_shift=downbeat_shift,

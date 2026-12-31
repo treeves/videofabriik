@@ -95,6 +95,7 @@ class Timeline(BaseModel):
     song: SongRef
     beats: list[float]  # song-time seconds of every beat (full song)
     downbeats: list[float]
+    beats_per_bar: int = 4
     downbeat_shift: int = 0  # user correction if the tracker picked the wrong beat as "1"
     cut_offset_frames: int = 0  # global nudge applied to every cut (negative = early)
     segments: list[Segment]

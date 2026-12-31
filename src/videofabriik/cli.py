@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Annotated
 
 import typer
 from rich.console import Console
@@ -278,6 +279,43 @@ def render_cmd(project: Path, out: Path | None = None, workers: int = 6) -> None
         render(tl, media, out, workers=workers,
                on_progress=lambda d, n: status.update(f"rendered {d}/{n} segments…"))
     console.print(f"render -> {out}")
+
+
+@app.command("export")
+def export_cmd(
+    project: Path,
+    timeline: Annotated[Path | None, typer.Option(help="timeline JSON (default: <project>/timeline.json)")] = None,
+    name: Annotated[str | None, typer.Option(help="sequence/file name")] = None,
+    markers: Annotated[str, typer.Option(help="beats | downbeats | none")] = "beats",
+    maps: Annotated[list[str] | None, typer.Option(
+        "--map", help=r"rewrite a media path prefix for Windows, e.g. /home/tad/x/clips=C:\Videos\clips")] = None,
+) -> None:
+    """Export the edit for Premiere (FCP7 XML, with framing) and other NLEs (OTIO, with colored beat markers)."""
+    from .export import fcp7xml, otio_export
+    from .export.common import PathMap
+    from .ffmpeg import probe
+    from .project import Project
+    from .timeline.model import Timeline
+
+    proj = Project(project)
+    tl_path = timeline or proj.root / "timeline.json"
+    tl = Timeline.model_validate_json(tl_path.read_text())
+    media = {m.id: m for m in proj.load_media()}
+    rules = []
+    for rule in maps or []:
+        src, sep, dst = rule.partition("=")
+        if not sep:
+            raise typer.BadParameter(f"--map needs POSIX=WINDOWS, got {rule!r}")
+        rules.append((str(Path(src).expanduser().resolve()), dst))
+    paths = PathMap(rules)
+    seq_name = name or (tl_path.stem.replace(".timeline", "") if timeline else f"{proj.name}_{tl.format.name}")
+    song_duration = float(probe(tl.song.path)["format"]["duration"])
+
+    xml = fcp7xml.write(tl, media, proj.exports_dir / f"{seq_name}.xml", seq_name, paths, song_duration, markers)
+    ot = otio_export.write(tl, media, proj.exports_dir / f"{seq_name}.otio", seq_name, paths, song_duration, markers)
+    first = media[tl.segments[0].media_id]
+    console.print(f"FCP7 XML -> {xml}\nOTIO     -> {ot}")
+    console.print(f"media paths look like: {paths.windows(first.path)}")
 
 
 if __name__ == "__main__":
