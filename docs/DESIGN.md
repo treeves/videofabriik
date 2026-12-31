@@ -383,7 +383,10 @@ chronological story order falls straight out of the metadata.
 - **Phase 4: extras.** megamule GPU batch jobs (AI upscaling of crops, RIFE, VLM shot tagging),
   SigLIP dedupe and search, vid.stab on shaky clips, titles and captions (libass) for Shorts, and
   optional Premiere MCP automation.
-- **Phase 5 (after the Shorts POC): mountain-bike podcast mode.** See section 9.
+- **Phase 5: mountain-bike podcast mode, built as episode jobs (2026-12-31).** `vf job`, documented
+  in [EPISODES.md](EPISODES.md). Ep20 of Update from the Forest regenerated from raw footage on baymax
+  as the proof run. *Open:* AI credentials for placement and packaging, a second face camera (guest)
+  episode, Shorts cut from episodes, the GoPro-mic patch for lav dropouts.
 
 ## 8. Open questions
 
@@ -399,9 +402,16 @@ chronological story order falls straight out of the metadata.
 
 ---
 
-## 9. Future requirement: mountain-bike podcast mode (after the POC)
+## 9. Mountain-bike podcast mode (built: see EPISODES.md)
 
-Recorded 2026-12-31. Not to be built until the Shorts POC is done.
+Recorded 2026-12-31 as a future requirement; built the same day as **episode jobs** after Tad asked
+for it ahead of the Shorts work. [EPISODES.md](EPISODES.md) is the current reference. What changed
+from this plan: the edit is a POV background with the face camera as a fixed PiP (the house style in
+the Premiere projects), not angle switching; jobs are folders with a job.yaml and a show kit, run as
+resumable stages and queued or pushed to tailnet hosts; the timeline lives in its own model
+(`episode/plan.py`, output-clock overlays over master-clock pieces), separate from the beat model.
+The original plan is kept below for the parts not built yet (GPMF telemetry cutaways, lav dropout
+patching, per-speaker lavs).
 
 **What it is today.** "Arbory Digital Experiences // Update from the Forest"
 ([playlist](https://www.youtube.com/playlist?list=PLFx9Cm5m8RhTE-wIeGNw9R1BJof7ZV7r1)): 22
