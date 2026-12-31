@@ -248,6 +248,27 @@ def framing(a: ClipAnalysis, m: MediaRef, src_in: float, d: float, aspect: float
     return Crop(cx=round(cx, 4), mode=mode)
 
 
+@dataclass
+class Follow:
+    """One slot's pick from an AI shot list (timeline/shotlist.py)."""
+
+    media_id: str
+    start_hint: float | None = None
+    role: str | None = None
+    reason: str | None = None
+    text: str | None = None
+
+
+def plan_grid(music: MusicAnalysis, bars: int, preset: str, hold_beats: int = 8, flurry_beats: int = 2,
+              downbeat_shift: int = 0) -> tuple[int, list[Slot]]:
+    """The song window and its slots. Shared by plan() and the shot-list step, so both see one grid."""
+    # downbeat_shift: move the whole grid by N beats when the tracker picked the wrong beat as "1"
+    b0 = pick_window(music, bars) + downbeat_shift
+    if b0 < 0 or b0 + bars * music.beats_per_bar >= len(music.beats):
+        raise ValueError("downbeat_shift moves the window outside the song")
+    return b0, make_slots(music, b0, bars, preset, hold_beats, flurry_beats)
+
+
 def plan(
     music: MusicAnalysis,
     song_path: str,
@@ -262,12 +283,11 @@ def plan(
     hold_beats: int = 8,
     flurry_beats: int = 2,
     moment_gap_minutes: float = 3.0,
+    follow: dict[int, Follow] | None = None,
 ) -> Timeline:
-    # downbeat_shift: move the whole grid by N beats when the tracker picked the wrong beat as "1"
-    b0 = pick_window(music, bars) + downbeat_shift
-    if b0 < 0 or b0 + bars * music.beats_per_bar >= len(music.beats):
-        raise ValueError("downbeat_shift moves the window outside the song")
-    slots = make_slots(music, b0, bars, preset, hold_beats, flurry_beats)
+    """follow: per-slot picks from an AI shot list. Each is honored when the clip can fill the
+    slot (best window near its start_hint); otherwise the planner's own pick stays, with a note."""
+    b0, slots = plan_grid(music, bars, preset, hold_beats, flurry_beats, downbeat_shift)
     clips = [m for m in media if m.id in analyses]  # already in capture order from ingest
     scorer = Scorer(analyses)
     curves = {m.id: scorer.curve(analyses[m.id]) for m in clips}
@@ -369,10 +389,36 @@ def plan(
         chosen[0] = hook_unit
 
     aspect = fmt.width / fmt.height
+    assigned: list[tuple[MediaRef, Pick, float]] = [
+        (units[j][0], picks[(j, i)], float(score[j, i])) for i, j in enumerate(chosen)
+    ]
+    roles: list[str | None] = [None] * n
+    notes: list[str | None] = [None] * n
+    texts: list[str | None] = [None] * n
+    by_id = {m.id: m for m in clips}
+    for i, f in (follow or {}).items():
+        if not 0 <= i < n:
+            continue
+        m = by_id.get(f.media_id)
+        if m is None:
+            notes[i] = "shot list pick isn't in this project; planner's choice"
+            continue
+        a, sl = analyses[m.id], slots[i]
+        ranges = a.shots
+        if f.start_hint is not None:  # stay near the moment the model asked for
+            h = f.start_hint
+            ranges = [(max(s0, h - 1.0 - HEAD_TRIM), min(s1, h + sl.seconds + 1.0 + TAIL_TRIM))
+                      for s0, s1 in a.shots if s0 <= h + sl.seconds and s1 >= h]
+        pk = Scorer.best_window(curves[m.id], a.sample_fps, ranges, sl.seconds) or \
+            Scorer.best_window(curves[m.id], a.sample_fps, a.shots, sl.seconds)
+        if pk is None:
+            notes[i] = f"shot list wanted {m.name}, too short for {sl.seconds:.1f}s; planner's choice"
+            continue
+        assigned[i] = (m, pk, pk.quality)
+        roles[i], notes[i], texts[i] = f.role, f.reason, f.text
+
     segments = []
-    for i, (sl, j) in enumerate(zip(slots, chosen, strict=True)):
-        m = units[j][0]
-        pk = picks[(j, i)]
+    for i, (sl, (m, pk, sc)) in enumerate(zip(slots, assigned, strict=True)):
         # alternates: best other clip per slot (one per clip), for quick swaps in the studio
         alt_best: dict[str, Candidate] = {}
         for k in range(u):
@@ -389,7 +435,10 @@ def plan(
             src_in=pk.src_in,
             start_beat=sl.start_beat,
             crop=framing(analyses[m.id], m, pk.src_in, sl.seconds, aspect),
-            score=round(float(score[j, i]), 3),
+            score=round(sc, 3),
+            role=roles[i],
+            note=notes[i],
+            text=texts[i],
             alternates=alts,
         ))
 

@@ -215,6 +215,122 @@ def gen_music(
     subprocess.run(cmd, check=True)
 
 
+def _settings(proj, brief: Path | None, bars: int | None, preset: str | None, fmt: str | None):
+    """The brief (or defaults), with CLI overrides applied. Shared by plan and shotlist."""
+    from types import SimpleNamespace
+
+    from .timeline.brief import Brief
+
+    brief_path = brief or proj.root / "brief.yaml"
+    b = Brief.load(brief_path) if brief_path.exists() else Brief(format=fmt or "short")
+    if fmt and fmt != b.format:  # an explicit --format also re-picks the default preset for it
+        b = b.model_copy(update={"format": fmt, "preset": None})
+    preset_name = preset or b.resolved_preset
+    highlights = preset_name == "short-highlights"
+    return SimpleNamespace(
+        brief=b, brief_path=brief_path, has_brief=brief_path.exists(), preset=preset_name,
+        bars=bars or b.bars,
+        hook=b.hook if brief_path.exists() else ("best" if highlights else "first"),
+        closer=b.closer if brief_path.exists() else ("calm" if highlights else "any"),
+    )
+
+
+def _music(proj, song: Path):
+    from .analysis.music import MusicAnalysis, analyze_song
+
+    cache = proj.analysis_dir / "music" / f"{song.stem}.json"
+    if cache.exists():
+        return MusicAnalysis.model_validate_json(cache.read_text())
+    with console.status("tracking beats…"):
+        music = analyze_song(song)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(music.model_dump_json())
+    return music
+
+
+def _provider(s, provider: str | None, model: str | None):
+    from .llm import LLMError, get_provider
+
+    name = provider or s.brief.ai.provider
+    mdl = model or (s.brief.ai.model if name == s.brief.ai.provider else None)
+    try:
+        return get_provider(name, mdl, s.brief.ai.effort if name == s.brief.ai.provider else None)
+    except LLMError as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from exc
+
+
+@app.command("storyboard")
+def storyboard_cmd(
+    project: Path,
+    provider: Annotated[str | None, typer.Option(help="claude | grok (default: brief ai.provider)")] = None,
+    model: Annotated[str | None, typer.Option(help="model override")] = None,
+    force: bool = False,
+) -> None:
+    """Describe every clip in words with the project's AI backend (cached per provider/model)."""
+    from .analysis import storyboard
+    from .project import Project
+
+    proj = Project(project)
+    s = _settings(proj, None, None, None, None)
+    llm = _provider(s, provider, model)
+    with console.status(f"describing clips with {llm.name} ({llm.model})…") as status:
+        cards = storyboard.build(proj, llm, force=force,
+                                 on_progress=lambda _m, i, n: status.update(f"described {i}/{n} clips…"))
+    t = Table(title=f"{proj.name}: storyboard by {llm.name} ({llm.model})")
+    for col in ["id", "clip", "activity", "place", "hook", "appeal", "action", "issues"]:
+        t.add_column(col)
+    for c in cards:
+        d = c.description
+        t.add_row(c.id, c.file, d.activity, d.place, str(d.hook_potential), str(d.visual_appeal),
+                  str(d.action_level), ", ".join(d.issues)[:40])
+    console.print(t)
+    console.print(f"cached in {storyboard.cache_dir(proj, llm.name, llm.model)}")
+
+
+@app.command("shotlist")
+def shotlist_cmd(
+    project: Path,
+    song: Path,
+    provider: Annotated[str | None, typer.Option(help="claude | grok (default: brief ai.provider)")] = None,
+    model: Annotated[str | None, typer.Option(help="model override")] = None,
+    downbeat_shift: int = typer.Option(0, help="same as vf plan; the grid must match"),
+) -> None:
+    """Have the AI backend pick and order clips for the slot grid (saves <project>/shotlist.json)."""
+    from .analysis import storyboard
+    from .project import Project
+    from .timeline import shotlist
+    from .timeline.planner import plan_grid
+
+    proj = Project(project)
+    s = _settings(proj, None, None, None, None)
+    music = _music(proj, song)
+    b = s.brief
+    _b0, slots = plan_grid(music, s.bars, s.preset, b.pacing.hold_beats, min(b.pacing.beats), downbeat_shift)
+    llm = _provider(s, provider, model)
+    with console.status(f"storyboard ({llm.name})…"):
+        cards = storyboard.build(proj, llm)
+    with console.status(f"{llm.name} is picking shots for {len(slots)} slots…"):
+        result = shotlist.make(b, str(song.resolve()), slots, cards, llm)
+    out = proj.root / "shotlist.json"
+    out.write_text(result.model_dump_json(indent=1))
+
+    files = {cd.id: cd.file for cd in cards}
+    sl = result.shotlist
+    t = Table(title=f"shot list by {llm.name} ({llm.model})" + (f": “{sl.title}”" if sl.title else ""))
+    for col in ["slot", "beats", "clip", "role", "start", "text", "why"]:
+        t.add_column(col)
+    for p in sl.picks:
+        g = result.grid[p.slot]
+        t.add_row(str(p.slot), str(g.beats), files.get(p.clip, p.clip), p.role,
+                  "-" if p.start_hint is None else f"{p.start_hint:.1f}s", p.on_screen_text or "", p.reason)
+    console.print(t)
+    console.print(f"[dim]{sl.notes}[/]")
+    for w in result.warnings:
+        console.print(f"[yellow]warning:[/] {w}")
+    console.print(f"shot list -> {out}  (vf plan follows it while the song and grid match)")
+
+
 @app.command("plan")
 def plan_cmd(
     project: Path,
@@ -224,56 +340,54 @@ def plan_cmd(
     preset: Annotated[str | None, typer.Option(help="short-highlights | story | hype (default by format)")] = None,
     fmt: Annotated[str | None, typer.Option("--format", help="short (1080x1920) | full (1920x1080)")] = None,
     downbeat_shift: int = typer.Option(0, help="shift the cut grid N beats if cuts don't feel like they're on '1'"),
+    use_shotlist: bool = typer.Option(True, "--shotlist/--no-shotlist", help="follow <project>/shotlist.json if it matches"),
 ) -> None:
     """Auto-cut to the brief: pick the song window, lay slots on the beat grid, assign the clips."""
     from .analysis.clips import analyze_project
-    from .analysis.music import MusicAnalysis, analyze_song
     from .project import Project
-    from .timeline.brief import Brief
-    from .timeline.planner import FORMATS
+    from .timeline import shotlist
+    from .timeline.planner import FORMATS, Follow, plan_grid
     from .timeline.planner import plan as make_plan
 
     proj = Project(project)
-    brief_path = brief or proj.root / "brief.yaml"
-    b = Brief.load(brief_path) if brief_path.exists() else Brief(format=fmt or "short")
-    if fmt and fmt != b.format:  # an explicit --format also re-picks the default preset for it
-        b = b.model_copy(update={"format": fmt, "preset": None})
-    preset_name = preset or b.resolved_preset
-    bars = bars or b.bars
-    highlights = preset_name == "short-highlights"
-    hook = b.hook if brief_path.exists() else ("best" if highlights else "first")
-    closer = b.closer if brief_path.exists() else ("calm" if highlights else "any")
+    s = _settings(proj, brief, bars, preset, fmt)
+    b = s.brief
     media = proj.load_media()
     analyses = analyze_project(proj)
-    cache = proj.analysis_dir / "music" / f"{song.stem}.json"
-    if cache.exists():
-        music = MusicAnalysis.model_validate_json(cache.read_text())
-    else:
-        with console.status("tracking beats…"):
-            music = analyze_song(song)
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(music.model_dump_json())
+    music = _music(proj, song)
+
+    follow, source = None, "planner"
+    sl_file = shotlist.load(proj.root / "shotlist.json") if use_shotlist else None
+    if sl_file is not None:
+        _b0, slots = plan_grid(music, s.bars, s.preset, b.pacing.hold_beats, min(b.pacing.beats), downbeat_shift)
+        if sl_file.song == str(song.resolve()) and sl_file.fingerprint() == [(x.start_beat, x.beats) for x in slots]:
+            follow = {p.slot: Follow(sl_file.clips[p.clip], p.start_hint, p.role, p.reason, p.on_screen_text)
+                      for p in sl_file.shotlist.picks}
+            source = f"shot list by {sl_file.provider} ({sl_file.model})"
+        else:
+            console.print("[yellow]shotlist.json was made for a different song or grid; ignoring it[/]")
+
     tl = make_plan(
-        music, str(song.resolve()), media, analyses, FORMATS[b.format], bars=bars, preset=preset_name,
-        downbeat_shift=downbeat_shift, hook=hook, closer=closer, hold_beats=b.pacing.hold_beats,
-        flurry_beats=min(b.pacing.beats), moment_gap_minutes=b.moment_gap_minutes,
+        music, str(song.resolve()), media, analyses, FORMATS[b.format], bars=s.bars, preset=s.preset,
+        downbeat_shift=downbeat_shift, hook=s.hook, closer=s.closer, hold_beats=b.pacing.hold_beats,
+        flurry_beats=min(b.pacing.beats), moment_gap_minutes=b.moment_gap_minutes, follow=follow,
     )
     out = proj.root / "timeline.json"
     out.write_text(tl.model_dump_json(indent=1))
 
     by_id = {m.id: m for m in media}
-    src = f"brief {brief_path.name}" if brief_path.exists() else "defaults"
-    t = Table(title=f"{proj.name}: {len(tl.segments)} shots over {bars} bars at {music.tempo_bpm} BPM "
-                    f"(song {tl.song.start:.1f}s-{tl.song.end:.1f}s) · {preset_name}, hook={hook}, closer={closer} "
-                    f"[{src}]")
-    for col in ["#", "at", "beats", "clip", "in", "framing", "score"]:
-        t.add_column(col, justify="right")
+    src = f"brief {s.brief_path.name}" if s.has_brief else "defaults"
+    t = Table(title=f"{proj.name}: {len(tl.segments)} shots over {s.bars} bars at {music.tempo_bpm} BPM "
+                    f"(song {tl.song.start:.1f}s-{tl.song.end:.1f}s) · {s.preset}, hook={s.hook}, "
+                    f"closer={s.closer} [{src}] · picks: {source}")
+    for col in ["#", "at", "beats", "clip", "in", "framing", "role", "note"]:
+        t.add_column(col)
     for (seg, f0, f1) in tl.segment_frames():
         m = by_id[seg.media_id]
         framing = f"{seg.crop.mode} {seg.crop.cx:.2f}" if seg.crop else "-"
         t.add_row(seg.id, f"{f0 / tl.format.fps:.2f}s", f"{(f1 - f0) / tl.format.fps * music.tempo_bpm / 60:.0f}",
                   m.name + (" (slow-mo)" if m.slowmo_factor > 1 else ""), f"{seg.src_in:.1f}s", framing,
-                  f"{seg.score:.2f}")
+                  seg.role or "", (seg.note or "")[:60])
     console.print(t)
     console.print(f"timeline -> {out}")
 

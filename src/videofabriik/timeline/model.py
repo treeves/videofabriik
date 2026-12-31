@@ -69,6 +69,9 @@ class Segment(BaseModel):
     transition_beats: float = 0.0
     locked: bool = False  # pinned by the user; the planner won't replace it
     score: float = 0.0  # planner's score for this pick (for debugging and the studio)
+    role: str | None = None  # from an AI shot list: hook | highlight | hero | closer
+    note: str | None = None  # why this shot is here (shot list reason, or a planner fallback note)
+    text: str | None = None  # suggested on-screen text (not rendered yet)
     alternates: list[Candidate] = Field(default_factory=list)  # ranked swaps for the studio
 
 
