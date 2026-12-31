@@ -361,14 +361,19 @@ renderer and OTIO export. What's new is that the timeline is **driven by speech,
 1. **Ingest, GoPro-aware.** Join chaptered files (`GX01xxxx`, `GX02xxxx`, …; GoPro splits around
    4 GB) into one recording per camera. Read the embedded GPMF telemetry (GPS, speed, accelerometer,
    gyro).
-2. **Multicam sync.** Cross-correlate the cameras' audio (every GoPro hears the same voice), using
-   camera clocks as a first guess, and correct drift over long takes.
-3. **Audio.** For each moment, pick the cleanest mic (or an external recorder, if one is used).
-   Apply wind-noise suppression and voice enhancement: DeepFilterNet on CPU, Resemble Enhance on
-   megamule's GPU, or Adobe Podcast Enhance as a manual round-trip like today. Normalize loudness
-   to −14 LUFS.
+2. **Multicam sync.** Align every camera and every lav recording by audio cross-correlation,
+   using camera clocks (or timecode, if the lav system writes it) as a first guess. Correct drift
+   over long takes. A lav that feeds a GoPro through a receiver is already in sync with that camera.
+3. **Audio: lav mics first, light processing by default.** The new lav mics give clean voice on the
+   way in, so the default chain is light: a high-pass for wind rumble, gentle denoise only when the
+   measured noise floor calls for it, and loudness normalized to −14 LUFS. Heavy enhancement is
+   opt-in: Adobe Podcast Enhance (a manual upload today; automate it only if Adobe offers an API we
+   can call), or DeepFilterNet / Resemble Enhance locally. The GoPro mics are a backup: detect lav
+   dropouts and glitches (wireless happens) and patch from the nearest camera's track.
 4. **Transcript.** Whisper (faster-whisper, word timestamps) produces captions (SRT) and is the
-   backbone of the edit. Speaker diarization handles guest episodes.
+   backbone of the edit. With one lav per speaker on its own track, "who's talking" is simply which
+   lav is loudest, so no diarization model is needed. Diarization is only a fallback for
+   single-track recordings.
 5. **Edit decisions.** Tighten dead air and false starts (adjustable), keep natural pauses, show the
    face cam while you're talking, and cut to the POV/trail cam during pauses and at a steady rhythm
    to keep it visual. Pick trail cutaways from telemetry (speed, g-force, descents), and avoid
@@ -387,10 +392,11 @@ renderer and OTIO export. What's new is that the timeline is **driven by speech,
   beat-indexed model stays for montages; a shared base comes when this work starts.
 - This is the heaviest workload in the plan. Three cameras × 15 min of 4K is roughly 30 GB and
   45 min of footage per episode. Proxies and transcription work on fw13 but take a while, so this
-  is the first real customer for megamule as a batch worker (VAAPI decode, Whisper, voice
-  enhancement on GPU).
+  is the first real customer for megamule as a batch worker (VAAPI decode, Whisper, and optional
+  voice enhancement on GPU).
 
-**Open questions for later.** Camera layout (which mount faces what, and is it consistent?),
-whether there's an external or wireless mic, whether guests ride along or call in, intro/outro
-templates and music beds, whether to keep silent riding stretches, Kdenlive vs Resolve, and burned-in
-captions vs uploaded SRT.
+**Open questions for later.** Camera layout (which mount faces what, and is it consistent?). How the
+lavs record: into a GoPro through a receiver, or onboard on the transmitters as separate files? One
+lav per speaker on separate tracks? Does the system write timecode? Also: whether guests ride along
+or call in, intro/outro templates and music beds, whether to keep silent riding stretches, Kdenlive
+vs Resolve, and burned-in captions vs uploaded SRT.
