@@ -79,12 +79,46 @@ def transcribe(
         segs, info = wm.transcribe(samples, hotwords=terms or None, **opts)
     out: list[Segment] = []
     for s in segs:
-        words = [Word(start=w.start, end=w.end, text=w.word.strip(), prob=w.probability) for w in (s.words or [])]
+        words: list[Word] = []
+        for w in s.words or []:
+            # Whisper marks a new word with a leading space; a token without one continues the last
+            # word ("da" + ".live", "multi" + "-user", "2" + ".0")
+            if words and w.word and not w.word.startswith(" "):
+                words[-1] = Word(start=words[-1].start, end=w.end, text=words[-1].text + w.word.strip(),
+                                 prob=min(words[-1].prob, w.probability))
+            else:
+                words.append(Word(start=w.start, end=w.end, text=w.word.strip(), prob=w.probability))
         out.append(Segment(start=s.start, end=s.end, text=s.text.strip(), words=words))
         if len(out) % 25 == 0:
             log(f"  transcribed {s.end / 60:5.1f} / {duration / 60:.1f} min ({time.time() - t0:.0f}s)")
     log(f"  transcribed {duration / 60:.1f} min of audio in {time.time() - t0:.0f}s ({model}, {threads} threads)")
     return Transcript(source=str(audio), model=model, language=info.language, duration=duration, segments=out)
+
+
+_FRAGMENT = re.compile(r"^[.\-'’][\w]")
+
+
+def join_fragments(tr: Transcript) -> Transcript:
+    """Rejoin words Whisper split at a dot, hyphen or apostrophe in transcripts made before
+    transcribe() kept them together: "da .live" -> "da.live", "multi -user" -> "multi-user",
+    "2 .0" -> "2.0".
+    Works across segment boundaries, since a split can straddle one."""
+    flat = [(si, w) for si, seg in enumerate(tr.segments) for w in seg.words]
+    merged: list[tuple[int, Word]] = []
+    for si, w in flat:
+        if merged and _FRAGMENT.match(w.text) and w.start - merged[-1][1].end < 0.35:
+            psi, pw = merged[-1]
+            merged[-1] = (psi, Word(start=pw.start, end=w.end, text=pw.text + w.text, prob=min(pw.prob, w.prob)))
+        else:
+            merged.append((si, w))
+    for seg in tr.segments:
+        seg.words = []
+    for si, w in merged:
+        tr.segments[si].words.append(w)
+    for seg in tr.segments:
+        if seg.words:
+            seg.text = " ".join(w.text for w in seg.words)
+    return tr
 
 
 def apply_fixes(tr: Transcript, fixes: dict[str, str]) -> Transcript:

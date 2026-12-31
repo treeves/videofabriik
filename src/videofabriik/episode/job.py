@@ -30,10 +30,10 @@ from . import render as render_mod
 from .discover import Media, discover
 from .spec import Episode, load_episode
 from .sync import Sync, sync
-from .transcribe import Transcript, apply_fixes, transcribe, write_markdown
+from .transcribe import Transcript, apply_fixes, join_fragments, transcribe, write_markdown
 
 STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 3, "graphics": 2, "audio": 2,
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 2, "place": 2, "plan": 3, "graphics": 2, "audio": 2,
            "render": 1, "deliver": 1}
 
 
@@ -208,31 +208,39 @@ class Runner:
             meta.write_text(raw_key)
         else:
             self.log("   reusing the raw transcript (same audio, model and glossary)")
-        tr = apply_fixes(Transcript.load(raw), ep.show.fixes)
+        tr = apply_fixes(join_fragments(Transcript.load(raw)), ep.show.fixes)
         tr.save(out)
         write_markdown(tr, md, ep.job.title)
         self.log(f"   {len(tr.words)} words; read it at {md}")
 
     def stage_place(self, plan_only: bool):
+        """AI prep before the edit: the on-screen title if job.yaml has none, times for cut-ins without `at`."""
         ep = self.ep
-        need = [i for i, ins in enumerate(ep.job.inserts) if ins.at in (None, "", "auto")]
+        want_title, need = ai_mod.needs_prep(ep)
         files = [ep.resolve(ep.job.inserts[i].file) for i in need if ep.job.inserts[i].file]
-        key = _h(VERSION["place"], self.keys["transcribe"], [ep.job.inserts[i].model_dump() for i in need],
-                 _files_key(files), ep.show.ai.model_dump())
+        key = _h(VERSION["place"], self.keys["transcribe"], want_title, [ep.job.inserts[i].model_dump() for i in need],
+                 _files_key(files), ep.show.ai.model_dump(), ep.job.notes)
         out = ep.work / "placed.json"
         if plan_only:
             return key, [out]
-        placed: dict[int, float] = {}
-        if need:
+        result = {"placements": {}, "screen_title": None, "by": None}
+        if want_title or need:
             provider, why = ai_mod.provider_for(ep)
             if provider is None:
-                self.log(f"   {len(need)} cut-ins without `at`: AI unavailable ({why}); "
-                         "falling back to matching `about:` text")
+                what = ([f"{len(need)} cut-ins without `at`"] if need else []) + (["no title"] if want_title else [])
+                self.log(f"   {' and '.join(what)}: AI unavailable ({why}); "
+                         "cut-ins fall back to matching `about:` text, the title card shows the show name only")
             else:
                 tr = Transcript.load(ep.work / "transcript.json")
-                placed = ai_mod.place(ep, tr, provider)
-                self.log(f"   {provider.name} placed {len(placed)}/{len(need)} cut-ins")
-        out.write_text(json.dumps({str(k): v for k, v in placed.items()}))
+                res = ai_mod.prep(ep, tr, provider)
+                result = {"placements": {str(p.index): p.at for p in res.placements},
+                          "reasons": {str(p.index): p.reason for p in res.placements},
+                          "screen_title": res.screen_title, "by": f"{provider.name} ({provider.model})"}
+                if res.screen_title:
+                    self.log(f"   {provider.name} titled it: {res.screen_title!r}")
+                for p in res.placements:
+                    self.log(f"   {provider.name} placed cut-in {p.index} at {p.at:.1f}s: {p.reason[:90]}")
+        out.write_text(json.dumps(result, indent=1))
 
     def _encode_cfg(self) -> render_mod.EncodeCfg:
         o = self.ep.show.output
@@ -243,7 +251,9 @@ class Runner:
         ep = self.ep
         show_yaml = ep.show.root / "show.yaml"
         files = [ep.resolve(i.file) for i in ep.job.inserts if i.file]
+        placed = ep.work / "placed.json"   # its content, not just its key: a forced re-prep changes it
         key = _h(VERSION["plan"], self.keys["sync"], self.keys["transcribe"], self.keys["place"],
+                 placed.read_text() if placed.is_file() else "",
                  (ep.dir / "job.yaml").read_text(), show_yaml.read_text() if show_yaml.is_file() else "",
                  _files_key(files), self._encode_cfg().model_dump())
         out = ep.work / "plan.json"
@@ -252,9 +262,10 @@ class Runner:
         media = self.load_json("media.json", Media)
         sy = self.load_json("sync.json", Sync)
         tr = Transcript.load(ep.work / "transcript.json")
-        placed = {int(k): v for k, v in json.loads((ep.work / "placed.json").read_text()).items()}
+        prep = json.loads((ep.work / "placed.json").read_text())
+        placed = {int(k): v for k, v in (prep.get("placements") or {}).items()}
         intro = render_mod.render_intro(ep, self._encode_cfg())
-        plan = plan_mod.build(ep, media, sy, tr, intro, placed)
+        plan = plan_mod.build(ep, media, sy, tr, intro, placed, screen_title=prep.get("screen_title") or "")
         out.write_text(plan.model_dump_json(indent=1))
         kept = sum(p.m1 - p.m0 for p in plan.pieces)
         span = (plan.pieces[-1].m1 - plan.pieces[0].m0) if plan.pieces else 0
@@ -342,26 +353,13 @@ class Runner:
     def stage_deliver(self, plan_only: bool):
         ep = self.ep
         key = _h(VERSION["deliver"], self.keys["render"], ep.show.ai.model_dump(), ep.job.links, ep.job.notes,
-                 ep.show.description_footer)
+                 ep.show.description_footer, _files_key([ep.show.root / "examples.yaml"]))
         out = ep.out / "youtube.md"
         if plan_only:
             return key, [out]
         plan = self.load_json("plan.json", plan_mod.EditPlan)
-        tr = Transcript.load(ep.work / "transcript.json")
         cap_mod.write_sidecars(ep.show, plan, ep.out, ep.slug)
-        provider, why = ai_mod.provider_for(ep)
-        meta, source = None, "the fallback template (no AI)"
-        if provider is not None:
-            try:
-                meta = ai_mod.metadata(ep, tr, plan, provider)
-                source = f"{provider.name} ({provider.model})"
-            except Exception as e:  # noqa: BLE001  (a packaging hiccup must not fail an overnight render)
-                self.log(f"   AI metadata failed: {e}; using the template")
-        else:
-            self.log(f"   AI metadata skipped: {why}")
-        meta = meta or ai_mod.fallback_metadata(ep, plan)
-        out.write_text(ai_mod.youtube_md(ep, meta, source))
-        (ep.work / "metadata.json").write_text(meta.model_dump_json(indent=1))
+        meta = self.package()
         from .deliver import contact_sheet, export_otio, output_checks, report, thumbnails
 
         video = self._video_out()
@@ -374,6 +372,49 @@ class Runner:
             self.log(f"   {c}")
         report(ep, plan, self.state, ep.out / "report.md", checks)
         self.log(f"   deliverables in {ep.out}")
+
+
+    # ---------------------------------------------------------------- packaging
+
+    def package(self, force: bool = False):
+        """YouTube packaging from the plan and transcript alone (no render needed): out/youtube.md.
+
+        Cached in work/metadata.json against everything it reads, so deliver reuses what
+        `vf job package` already wrote instead of asking the model a second time."""
+        ep = self.ep
+        plan_path = ep.work / "plan.json"
+        if not plan_path.is_file():
+            raise JobError("no plan yet: run `vf job run <job> --until plan` first")
+        plan = plan_mod.EditPlan.model_validate_json(plan_path.read_text())
+        tr = Transcript.load(ep.work / "transcript.json")
+        key = _h("package", 3, plan_path.read_text(), (ep.work / "transcript.json").stat().st_size,
+                 ep.show.ai.model_dump(), ep.job.links, ep.job.notes, ep.job.episode, ep.job.date,
+                 _files_key([ep.show.root / "examples.yaml"]))
+        cache, key_file = ep.work / "metadata.json", ep.work / "metadata.key"
+        meta, source = None, "the fallback template (no AI)"
+        if not force and cache.is_file() and key_file.is_file() and key_file.read_text().split("\n")[0] == key:
+            meta = ai_mod.Metadata.model_validate_json(cache.read_text())
+            source = key_file.read_text().split("\n")[1] if "\n" in key_file.read_text() else source
+            self.log(f"   packaging: reusing what {source} wrote")
+        else:
+            provider, why = ai_mod.provider_for(ep)
+            if provider is not None:
+                try:
+                    t0 = time.time()
+                    meta = ai_mod.metadata(ep, tr, plan, provider)
+                    source = f"{provider.name} ({provider.model})"
+                    self.log(f"   packaging written by {source} in {time.time() - t0:.0f}s")
+                except Exception as e:  # noqa: BLE001  (a packaging hiccup must not fail an overnight render)
+                    self.log(f"   AI packaging failed: {e}; using the template")
+            else:
+                self.log(f"   AI packaging skipped: {why}")
+            if meta is None:
+                meta = ai_mod.fallback_metadata(ep, plan)
+            else:   # only cache what the model wrote; a template run should retry the model next time
+                cache.write_text(meta.model_dump_json(indent=1))
+                key_file.write_text(f"{key}\n{source}")
+        (ep.out / "youtube.md").write_text(ai_mod.youtube_md(ep, meta, source))
+        return meta
 
 
 def nice_self(nice: int) -> None:

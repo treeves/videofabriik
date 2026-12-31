@@ -2,7 +2,7 @@
 
 This is layers 2 and 3 of docs/EDITING-GUIDE.md section 3. The prompts and schemas live here and
 are shared, so Claude and Grok answer exactly the same question in exactly the same shape, and
-their results are directly comparable. An adapter (llm/claude.py, llm/grok.py) only translates
+their results are directly comparable. An adapter (llm/claude.py, llm/cursor.py, llm/grok.py) only translates
 transport: how frames become image parts, and how the schema becomes structured output.
 """
 

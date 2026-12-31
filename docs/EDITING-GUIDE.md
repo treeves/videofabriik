@@ -122,11 +122,11 @@ brief.yaml ─────────────┐   (Tad's direction: messag
    Without a shot list it uses its own scores and the time/GPS activity clusters.
 
 **Backends are per project.** Layers 2–3 run through one contract (`llm/base.py`: shared prompts
-and Pydantic schemas). Two adapters fill it, each using its vendor's own SDK: **Claude**
-(`claude-opus-5-6`, Anthropic SDK) and **Grok** (`grok-4.7`, xAI SDK). `brief.yaml` picks one
-(`ai.provider`), with Grok for personal projects and Claude for business ones by choice, and
-`--provider` overrides it. Storyboards are cached per backend, so the same footage can be compared
-across them.
+and Pydantic schemas). Adapters fill it, each using its vendor's own SDK: **Cursor**
+(`grok-4.7`, Grok Build SDK, included Cursor pool), **Claude** (`claude-opus-5-6`, Anthropic SDK)
+and **Grok** (`grok-4.7`, xAI SDK). `brief.yaml` picks one (`ai.provider`), with Cursor for
+personal projects and Claude for business ones by choice, and `--provider` overrides it.
+Storyboards are cached per backend, so the same footage can be compared across them.
 
 This keeps each part doing what it's good at. The language layer makes the "what does this montage
 say" decisions, which pixel statistics can't. The DP guarantees every cut lands on the music. Tad
@@ -149,7 +149,7 @@ hook: best               # best = open on the strongest shot (cold open); first 
 closer: calm             # calm = prefer a resolving final shot
 moment_gap_minutes: 3    # clips further apart in time (or >150 m) count as different activities
 ai:
-  provider: grok         # grok (xAI) | claude (Anthropic): who writes the storyboard and shot list
+  provider: cursor       # cursor (Cursor pool) | grok (xAI) | claude (Anthropic)
   # model: grok-4.7      # optional override
 ```
 
