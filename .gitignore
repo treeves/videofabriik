@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Vendored binaries fetched by scripts/bootstrap.sh
+/tools/
+
+# Media and generated artifacts never go in git
+/work/
+/media/
+*.mp4
+*.mov
+*.MOV
+*.m4v
+*.mkv
+*.webm
+*.mxf
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.prproj
+
+# Node (studio web UI)
+node_modules/
+web/dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
