@@ -8,7 +8,8 @@ timeline can go to Premiere Pro via OpenTimelineIO / FCP7 XML.
 to a rendered, beat-synced vertical Short (`ingest`, `analyze-clips`, `plan`, `render`), and export
 the edit to Premiere or other NLEs (`export`). The Premiere 2027 import test is still open; next is
 the browser studio. See
-[docs/DESIGN.md](docs/DESIGN.md) for the architecture, tool choices and roadmap.
+[docs/DESIGN.md](docs/DESIGN.md) for the architecture, tool choices and roadmap, and
+[docs/EDITING-GUIDE.md](docs/EDITING-GUIDE.md) for the creative rules the planner follows (and the research behind them).
 
 ## Setup (WSL / Linux)
 

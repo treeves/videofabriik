@@ -5,7 +5,8 @@ Instagram Reels (9:16, ≤60 s by default). Later: full-song 16:9 videos like
 [Riding 35 Different Trains](https://www.youtube.com/watch?v=zy2Nts3Dqcw).
 
 The engine produces a strong first cut automatically, and a small music-aware studio app handles
-the fine-tuning. **Where the final export happens depends on the output** (decided 2026-12-31):
+the fine-tuning. The creative rules it follows, and how we give it direction, are in
+[EDITING-GUIDE.md](EDITING-GUIDE.md). **Where the final export happens depends on the output** (decided 2026-12-31):
 Shorts render straight out of videofabriik, and full-song cuts go to Premiere Pro to be finished.
 
 ---
