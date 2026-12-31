@@ -168,18 +168,21 @@ handoff**, not through MCP:
 - **Not used**: madmom (its PyPI release is stuck on Python <3.10), allin1 (heavy deps:
   NATTEN plus madmom from git; worth revisiting for full-song structure), essentia (AGPL).
 
-### Clip analysis: TransNetV2 + OpenCV + MediaPipe (+ embeddings later)
+### Clip analysis: TransNetV2 + OpenCV + torchvision (+ embeddings later)
 
 - **Shot boundaries: [TransNetV2](https://pypi.org/project/transnetv2-pytorch/)** (neural, MIT,
   weights included, CPU is fine at 48×27 input). It splits long clips into shots and finds
   dissolves. PySceneDetect was tried first and dropped: on the BOOM BOOM BOOM reference its
   AdaptiveDetector found 34 cuts where a contact sheet shows well over 90. Handheld motion defeats
   threshold detectors.
-- OpenCV, run on 540p proxies at ~4 fps: motion magnitude, sharpness (Laplacian variance), exposure,
-  and shake. These feed shot scoring and in-point picking.
-- **Subject location for 9:16 reframing: MediaPipe person/pose detection** (Apache-2.0). Faces
-  alone aren't enough: the subject is often seen from behind, far away, or lying down. The crop
-  window follows the subject's smoothed path. (YOLO/Ultralytics is AGPL, so it's out.)
+- OpenCV, run on 540p proxies at 10 fps: sharpness (Laplacian variance), exposure, camera motion
+  vs subject motion (Farneback optical flow, with the median flow taken as the camera), and shake
+  (jitter in camera motion). These feed shot scoring and in-point picking.
+- **Subject location for 9:16 reframing: torchvision Faster R-CNN MobileNetV3 person boxes**
+  (BSD-3) at 2 fps. Faces alone aren't enough: the subject is often seen from behind, far away, or
+  lying down. The crop window follows the dominant person (plus anyone close by) along a zero-phase
+  smoothed path. torchvision reuses the PyTorch we already ship. MediaPipe was the first plan, but
+  it pulls in a second OpenCV build that collides with ours. YOLO/Ultralytics is AGPL, so it's out.
 - ffprobe metadata: capture time (for chronological story order), GPS (for chapters by place),
   rotation, VFR, slow-mo capture rate (`com.android.capture.fps`), and HDR transfer.
 - Phase 4: SigLIP embeddings, so it can skip near-duplicate shots and support text search
@@ -267,13 +270,18 @@ A small local web app, served from WSL and opened in your Windows browser at `lo
 ```
 videofabrik/
   src/videofabrik/
-    cli.py               vf doctor | analyze-song | study-reference | (ingest | plan | render | export | studio)
+    cli.py               vf doctor | analyze-song | study-reference | ingest | analyze-clips | (plan | render | export | studio)
     config.py            binary resolution, work dir, WSL→Windows path mapping
+    project.py           project folder layout; catalog paths stored relative, so projects can move
     ffmpeg.py            probe / run / decode_audio
+    media/ingest.py      catalog (time, GPS, VFR, slow-mo, HDR) + 540p all-intra proxies
     analysis/music.py    beat_this + librosa
-    analysis/cuts.py     reverse-engineer an existing edit (TransNetV2 shot boundaries)
-    analysis/clips.py    (P1) shot detection + scoring
-    media/ingest.py      (P1) probe, proxies, HDR handling
+    analysis/shots.py    TransNetV2 shot boundaries
+    analysis/cuts.py     reverse-engineer an existing edit
+    analysis/clips.py    per-clip curves: sharpness, exposure, motion, shake, people
+    analysis/subjects.py torchvision person detection
+    analysis/reframe.py  smoothed 9:16 crop path from person boxes
+    review.py            QA contact sheet (person boxes + crop window)
     timeline/model.py    beat-indexed timeline (the contract)
     timeline/planner.py  (P1) slots + DP assignment
     render/ffmpeg_render.py (P1)

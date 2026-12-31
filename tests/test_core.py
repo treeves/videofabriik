@@ -41,3 +41,35 @@ def test_windows_path_mapping():
     assert to_windows_path("/mnt/c/Users/tadre/Videos/a.mp4") == r"C:\Users\tadre\Videos\a.mp4"
     os.environ["WSL_DISTRO_NAME"] = "Fedora"
     assert to_windows_path("/home/tad/work/a.mp4") == r"\\wsl.localhost\Fedora\home\tad\work\a.mp4"
+
+
+def test_catalog_paths_are_relative_inside_project(tmp_path):
+    import json
+    import shutil
+
+    from videofabrik.media.ingest import parse_iso6709, slowmo_factor
+    from videofabrik.project import Project
+    from videofabrik.timeline.model import MediaRef
+
+    root = tmp_path / "proj"
+    (root / "clips").mkdir(parents=True)
+    proj = Project(root)
+    inside = MediaRef(id="a", path=str(root / "clips/a.mp4"), proxy=str(root / "proxies/a.mp4"),
+                      duration=1, fps=30, width=1920, height=1080)
+    outside = MediaRef(id="b", path="/mnt/c/Users/x/b.mp4", duration=1, fps=30, width=1080, height=1920)
+    proj.save_media([inside, outside])
+
+    stored = json.loads(proj.media_json.read_text())["media"]
+    assert stored[0]["path"] == "clips/a.mp4" and stored[0]["proxy"] == "proxies/a.mp4"
+    assert stored[1]["path"] == "/mnt/c/Users/x/b.mp4"
+
+    moved = tmp_path / "moved"
+    shutil.move(root, moved)
+    loaded = Project(moved).load_media()
+    assert loaded[0].path == str(moved / "clips/a.mp4")
+    assert loaded[1].path == "/mnt/c/Users/x/b.mp4"
+
+    assert parse_iso6709("+52.5191+013.4074/") == (52.5191, 13.4074)
+    assert parse_iso6709("+47.5799+012.1665+512.000/") == (47.5799, 12.1665)
+    assert slowmo_factor(240, 29.97) == 8.01
+    assert slowmo_factor(30, 29.97) == 1.0

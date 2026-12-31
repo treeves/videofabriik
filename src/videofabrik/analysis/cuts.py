@@ -6,15 +6,14 @@ the bar, whether cuts lead or trail the beat). The planner uses the result as it
 
 from __future__ import annotations
 
-import subprocess
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from pydantic import BaseModel
 
-from ..config import ffmpeg_bin
 from .music import MusicAnalysis
+from .shots import Transition
 
 
 class CutStudy(BaseModel):
@@ -36,61 +35,6 @@ class CutStudy(BaseModel):
     shot_beats_histogram: dict[str, int]  # shot length rounded to beats -> count
     median_shot_seconds: float
     energy_shotlen_corr: float  # Spearman: local energy vs shot length (negative = faster cuts when loud)
-
-
-class Transition(BaseModel):
-    start: float  # first frame of the transition (seconds)
-    end: float  # first frame fully in the new shot
-    kind: str  # "hard" | "soft"
-
-    @property
-    def cut(self) -> float:
-        """Where the edit point is: the new shot's first frame for a hard cut, the midpoint for a dissolve."""
-        return self.end if self.kind == "hard" else (self.start + self.end) / 2
-
-
-def detect_transitions(video: str | Path, threshold: float = 0.5) -> tuple[list[Transition], float]:
-    """Shot boundaries via TransNetV2 (neural; robust to fast camera motion, also finds dissolves).
-
-    PySceneDetect's threshold detectors missed ~60% of the cuts in the BOOM BOOM BOOM reference
-    (lots of handheld motion), which is why we use a learned detector.
-    """
-    import torch
-    from transnetv2_pytorch import TransNetV2
-
-    from ..ffmpeg import probe
-
-    info = probe(video)
-    vs = next(s for s in info["streams"] if s["codec_type"] == "video")
-    num, den = (int(x) for x in vs["avg_frame_rate"].split("/"))
-    fps = num / den
-    raw = subprocess.run(
-        [ffmpeg_bin(), "-v", "error", "-i", str(video), "-f", "rawvideo", "-pix_fmt", "rgb24",
-         "-s", "48x27", "-"],
-        capture_output=True, check=True,
-    ).stdout
-    frames = torch.from_numpy(np.frombuffer(raw, np.uint8).reshape(-1, 27, 48, 3).copy())
-
-    model = TransNetV2(device="cpu")
-    model.eval()
-    with torch.inference_mode():
-        single, _ = model.predict_frames(frames, quiet=True)
-    pred = single.squeeze().cpu().numpy() > threshold
-
-    out, i = [], 0
-    while i < len(pred):
-        if pred[i]:
-            j = i
-            while j + 1 < len(pred) and pred[j + 1]:
-                j += 1
-            if i > 0:  # ignore a "transition" at frame 0
-                run = j - i + 1
-                kind = "hard" if run <= max(2, round(fps / 30) + 1) else "soft"
-                out.append(Transition(start=i / fps, end=(j + 1) / fps, kind=kind))
-            i = j + 1
-        else:
-            i += 1
-    return out, fps
 
 
 def study(video: str | Path, music: MusicAnalysis, transitions: list[Transition], fps: float) -> CutStudy:

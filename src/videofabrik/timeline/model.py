@@ -18,13 +18,28 @@ class MediaRef(BaseModel):
     id: str  # content hash prefix; stable across renames
     path: str  # absolute path as seen from WSL (/mnt/c/... or /home/...)
     duration: float
-    fps: float
-    width: int
+    fps: float  # average playback rate
+    width: int  # display size, after rotation
     height: int
     rotation: int = 0
+    codec: str = ""
+    vfr: bool = False  # variable frame rate (common on phones); conformed to CFR in proxies and renders
+    slowmo_factor: float = 1.0  # capture fps / playback fps: 240 fps captured, played at 30 -> 8.0
     created: datetime | None = None  # capture time, for chronological ordering
+    lat: float | None = None
+    lon: float | None = None
     hdr: Literal["sdr", "hlg", "pq"] = "sdr"
-    proxy: str | None = None  # all-intra 540p proxy for analysis and fast preview
+    has_audio: bool = True
+    size_bytes: int = 0
+    proxy: str | None = None  # all-intra 540p CFR proxy for analysis and fast preview
+
+    @property
+    def name(self) -> str:
+        return self.path.rsplit("/", 1)[-1]
+
+    @property
+    def landscape(self) -> bool:
+        return self.width >= self.height
 
 
 class Crop(BaseModel):

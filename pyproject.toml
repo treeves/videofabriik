@@ -19,6 +19,7 @@ dependencies = [
     "torch>=2.9",
     # beat_this needs torchaudio; it is in maintenance mode, so its CPU wheels pin an older torch.
     "torchaudio>=2.9",
+    "torchvision>=0.20",
     "opencv-python>=4.10",
     "opentimelineio>=0.17",
     "otio-fcp-adapter>=1.0",
@@ -48,6 +49,7 @@ packages = ["src/videofabrik"]
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
 torchaudio = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

@@ -70,8 +70,9 @@ def analyze_song_cmd(song: Path, out: Path | None = None) -> None:
 @app.command("study-reference")
 def study_reference(video: Path, audio: Path | None = None, threshold: float = 0.5) -> None:
     """Learn editing style from a finished montage: cut timing vs the beat grid."""
-    from .analysis.cuts import detect_transitions, study
+    from .analysis.cuts import study
     from .analysis.music import analyze_song
+    from .analysis.shots import detect_transitions
 
     with console.status("tracking beats…"):
         music = analyze_song(audio or video)
@@ -95,6 +96,70 @@ def study_reference(video: Path, audio: Path | None = None, threshold: float = 0
     t.add_row("energy vs shot length (Spearman)", f"{res.energy_shotlen_corr:+}")
     console.print(t)
     console.print(f"saved -> {out}")
+
+
+@app.command()
+def ingest(project: Path, clips: Path | None = None, workers: int = 4) -> None:
+    """Catalog a project's clips and make 540p all-intra proxies (originals are never touched)."""
+    from .media.ingest import find_clips
+    from .media.ingest import ingest as run_ingest
+    from .project import Project
+
+    proj = Project(project, clips)
+    n = len(find_clips(proj.clips_dir))
+    with console.status(f"ingesting {n} clips from {proj.clips_dir}…") as status:
+        done = 0
+
+        def progress(m, _stage):
+            nonlocal done
+            done += 1
+            status.update(f"proxies {done} done… (last: {m.name})")
+
+        media = run_ingest(proj, workers=workers, on_progress=progress)
+
+    t = Table(title=f"{proj.name}: {len(media)} clips, {sum(m.duration for m in media):.0f}s")
+    for col in ["clip", "time", "dur", "size", "fps", "flags", "gps"]:
+        t.add_column(col)
+    for m in media:
+        flags = " ".join(f for f in [
+            m.hdr.upper() if m.hdr != "sdr" else "",
+            f"slowmo×{m.slowmo_factor:g}" if m.slowmo_factor > 1 else "",
+            "VFR" if m.vfr else "",
+            f"rot{m.rotation}" if m.rotation else "",
+        ] if f)
+        gps = f"{m.lat:.3f},{m.lon:.3f}" if m.lat is not None else "-"
+        when = m.created.strftime("%m-%d %H:%M") if m.created else "-"
+        t.add_row(m.name, when, f"{m.duration:.1f}", f"{m.width}x{m.height}", f"{m.fps:g}", flags, gps)
+    console.print(t)
+    console.print(f"catalog -> {proj.media_json}")
+
+
+@app.command("analyze-clips")
+def analyze_clips(project: Path, force: bool = False, review: bool = True) -> None:
+    """Shots, sharpness, exposure, motion, shake and person boxes for every ingested clip (cached)."""
+    from .analysis.clips import analyze_project
+    from .project import Project
+    from .review import clip_stats, review_sheet
+
+    proj = Project(project)
+    with console.status("analyzing clips…") as status:
+        analyses = analyze_project(
+            proj, force=force, on_progress=lambda m, i, n: status.update(f"analyzed {i}/{n} (last: {m.name})")
+        )
+
+    t = Table(title=f"{proj.name}: clip analysis")
+    for col in ["clip", "shots", "sharp", "cam motion", "subj motion", "shake", "people"]:
+        t.add_column(col, justify="right")
+    for m in proj.load_media():
+        s = clip_stats(analyses[m.id])
+        t.add_row(m.name, f"{s['shots']:.0f}", f"{s['sharp']:.0f}", f"{s['cam']:.3f}", f"{s['subj']:.3f}",
+                  f"{s['shake']:.3f}", f"{s['people']:.0f}%")
+    console.print(t)
+    console.print("motion and shake are in frame-widths per second; sharpness is Laplacian variance at 320 px")
+    if review:
+        with console.status("drawing review sheet…"):
+            out = review_sheet(proj, analyses, proj.review_dir / "clips.jpg")
+        console.print(f"review sheet -> {out}")
 
 
 if __name__ == "__main__":
