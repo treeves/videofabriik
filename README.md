@@ -1,6 +1,13 @@
 # videofabriik
 
-Beat-synced video montages from a folder of clips and a song. Output targets are YouTube Shorts and
+Two jobs, one toolchain:
+
+- **Episode jobs** (`vf job`): talking-head ride videos like *Update from the Forest*, from camera
+  files and a lav recording to an upload-ready episode, headless and overnight-friendly. Synced
+  cameras, trimmed speech, face PiP over the ride, title card, lower thirds, screen grabs placed by
+  time or by a phrase you say, music bed, captions, YouTube packaging. No Premiere step. See
+  [docs/EPISODES.md](docs/EPISODES.md).
+- **Montages** (everything else below): beat-synced video montages from a folder of clips and a song. Output targets are YouTube Shorts and
 Instagram Reels (9:16), and full-song 16:9 videos. You fine-tune in a small browser studio, and any
 timeline can go to Premiere Pro via OpenTimelineIO / FCP7 XML.
 
@@ -21,7 +28,18 @@ uv run vf doctor           # everything should be green
 The bootstrap needs `python3` and `curl`. It installs [uv](https://docs.astral.sh/uv/) if it's missing.
 PyTorch comes from the CPU-only index (no CUDA needed).
 
-## Commands so far
+## Episode jobs
+
+```bash
+uv run vf job new 2026-12-30-ep21 --episode 21 --title "..."      # jobs/<name>/{sources,grabs,job.yaml}
+uv run vf job transcript 2026-12-30-ep21   # sync + transcript -> out/transcript.md (place grabs from it)
+uv run vf job check 2026-12-30-ep21        # everything resolvable before an overnight run?
+uv run vf job run 2026-12-30-ep21          # -> out/<job>.mp4, captions, youtube.md, thumbnails, report
+uv run vf job push 2026-12-30-ep21 baymax  # or run it on another box over the tailnet
+uv run vf job queue                        # every `status: ready` job (systemd timer in scripts/systemd)
+```
+
+## Montage commands
 
 ```bash
 uv run vf analyze-song song.mp3                 # beats, downbeats, tempo, per-beat energy -> work/analysis/

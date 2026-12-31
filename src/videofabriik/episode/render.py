@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -39,8 +40,8 @@ class Chunk(BaseModel):
 
 class EncodeCfg(BaseModel):
     codec: str = "h264"
-    crf: int = 18
-    preset: str = "medium"
+    crf: int = 20
+    preset: str = "veryfast"
     threads: int = 0
     hwaccel: str = "none"     # none | vaapi (decode only; encode stays x264 for identical chunks)
 
@@ -69,14 +70,15 @@ def encoder_args(cfg: EncodeCfg, fps: int) -> list[str]:
     return ["-c:v", "libx264", "-preset", cfg.preset, "-crf", str(cfg.crf), "-profile:v", "high", *common]
 
 
-def bg_filter(show, W: int, H: int) -> str:
+def bg_filter(show, W: int, H: int, threads: int = 0) -> str:
     """Scale-to-cover plus the show's background zoom and framing, as an ffmpeg filter chain."""
     b = show.background
     z = max(1.0, b.zoom)
     Wz, Hz = int(round(W * z / 2) * 2), int(round(H * z / 2) * 2)
     tx = min(1.0, max(0.0, (b.cx * z - 0.5) / (z - 1))) if z > 1 else 0.5
     ty = min(1.0, max(0.0, (b.cy * z - 0.5) / (z - 1))) if z > 1 else 0.5
-    return (f"scale={Wz}:{Hz}:force_original_aspect_ratio=increase:flags=bicubic,"
+    th = f":threads={threads}" if threads else ""
+    return (f"scale={Wz}:{Hz}:force_original_aspect_ratio=increase:flags=bicubic{th},"
             f"crop={W}:{H}:(iw-{W})*{tx:.4f}:(ih-{H})*{ty:.4f},setsar=1")
 
 
@@ -100,6 +102,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
     o0, o1 = ch.o0, ch.o0 + d
     hw = ["-hwaccel", "vaapi"] if cfg.hwaccel == "vaapi" else []
     hw += ["-threads", str(cfg.threads)] if cfg.threads else []
+    sth = f":threads={cfg.threads}" if cfg.threads else ""
     inputs: list[list[str]] = []
     graph: list[str] = []
 
@@ -114,7 +117,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
     t = sync.results[bg_id].to_rec(ch.m0)
     pad = max(0.0, -t)
     k = add_input([*hw, "-ss", f"{max(0.0, t):.3f}", "-t", f"{d + 0.5:.3f}", *input_args(concat_list(ep, rec))])
-    graph.append(f"[{k}:v]fps={F},{bg_filter(ep.show, W, H)},setpts=PTS-STARTPTS+{pad:.3f}/TB,tpad=start_duration={pad:.3f}:stop_mode=clone:"
+    graph.append(f"[{k}:v]fps={F},{bg_filter(ep.show, W, H, cfg.threads)},setpts=PTS-STARTPTS+{pad:.3f}/TB,tpad=start_duration={pad:.3f}:stop_mode=clone:"
                  f"stop_duration={d:.3f},trim=duration={d:.4f},format=yuv420p[b0]")
     cur, n = "b0", 0
 
@@ -141,7 +144,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
         fk = add_input([*hw, "-ss", f"{max(0.0, ft):.3f}", "-t", f"{d - start_off + 0.5:.3f}",
                         *input_args(concat_list(ep, frec))])
         mk = add_input(["-loop", "1", "-framerate", str(F), "-t", f"{d:.3f}", "-i", gfx[f"pip{i}.mask"]])
-        graph.append(f"[{fk}:v]fps={F},scale={w}:{h}:flags=lanczos,setsar=1,{_face_curve(lift)},format=yuva420p,"
+        graph.append(f"[{fk}:v]fps={F},scale={w}:{h}:flags=bicubic{sth},setsar=1,{_face_curve(lift)},format=yuva420p,"
                      f"setpts=PTS-STARTPTS+{start_off:.3f}/TB[f{i}]")
         graph.append(f"[{mk}:v]format=gray,scale={w}:{h}[m{i}]")
         graph.append(f"[f{i}][m{i}]alphamerge[fa{i}]")
@@ -155,7 +158,7 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
         if o.out1 <= o0 or o.out0 >= o1:
             continue
         s, e = o.out0 - o0, o.out1 - o0           # chunk-relative; may run past either edge
-        cur = _overlay(o, s, e, d, F, gfx, add_input, graph, cur, step, flashes)
+        cur = _overlay(o, s, e, d, F, gfx, add_input, graph, cur, step, flashes, sth)
 
     # captions
     if ep.show.captions.burn_in:
@@ -182,12 +185,13 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
     args = []
     for a in inputs:
         args += a
-    return [*args, "-filter_complex", ";".join(graph), "-map", "[vout]", "-an", "-frames:v", str(ch.frames),
+    ft = ["-filter_threads", str(cfg.threads)] if cfg.threads else []
+    return [*ft, *args, "-filter_complex", ";".join(graph), "-map", "[vout]", "-an", "-frames:v", str(ch.frames),
             *encoder_args(cfg, F), "-threads", str(cfg.threads or 0), "-y", str(out)]
 
 
 def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, str], add_input, graph: list[str],
-             cur: str, step, flashes: list) -> str:
+             cur: str, step, flashes: list, sth: str = "") -> str:
     D = 0.4 if o.transition == "glitch" else 0.25
     vis0, vis1 = max(0.0, s), min(d, e)
     # shadow under the picture
@@ -204,7 +208,7 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     if o.kind == "video":
         skip = max(0.0, -s)
         k = add_input(["-ss", f"{o.src_in + skip:.3f}", "-t", f"{vis1 - vis0 + 0.5:.3f}", "-i", src])
-        prep = f"[{k}:v]fps={F},scale={o.w}:{o.h}:flags=bicubic,setsar=1,format=rgba,setpts=PTS-STARTPTS+{vis0:.3f}/TB"
+        prep = f"[{k}:v]fps={F},scale={o.w}:{o.h}:flags=bicubic{sth},setsar=1,format=rgba,setpts=PTS-STARTPTS+{vis0:.3f}/TB"
     else:
         k = add_input(["-loop", "1", "-framerate", str(F), "-t", f"{d:.3f}", "-i", src])
         size = "" if o.id in gfx else f"scale={o.w}:{o.h}:flags=lanczos,"   # graphics stage pre-scales
@@ -296,7 +300,9 @@ def render(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: dict[str,
         tmp = cdir / f"chunk{ch.index:04d}.mp4"
         cmd = chunk_command(ep, media, sync, plan, gfx, ch, tmp, cfg)
         # thread counts differ between hosts but not in what the chunk shows: leave them out of the key
-        stable = [a for i, a in enumerate(cmd[:-1]) if a != "-threads" and (i == 0 or cmd[i - 1] != "-threads")]
+        thr = ("-threads", "-filter_threads")
+        stable = [re.sub(r":threads=\d+", "", a) for i, a in enumerate(cmd[:-1])
+                  if a not in thr and (i == 0 or cmd[i - 1] not in thr)]
         key = hashlib.sha1(json.dumps(stable).encode()).hexdigest()[:12]
         final = cdir / f"chunk{ch.index:04d}-{key}.mp4"
         files.append(final)

@@ -142,10 +142,13 @@ class AICfg(BaseModel):
 
 
 class Output(BaseModel):
+    """x264 on detailed forest footage: veryfast is ~13x quicker than medium at the same size at this
+    bitrate (CRF 20 is ~35-45 Mb/s at 1440p, well above YouTube's ask), so it is the default."""
+
     height: int = 1440
     codec: Literal["h264", "hevc"] = "h264"
-    crf: int = 18
-    preset: str = "medium"
+    crf: int = 20
+    preset: str = "veryfast"
 
 
 class Show(BaseModel):
