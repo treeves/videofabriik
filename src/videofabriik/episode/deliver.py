@@ -18,11 +18,27 @@ from .transcribe import mmss
 
 
 def contact_sheet(video: Path, out: Path, cols: int = 6, rows: int = 7) -> None:
+    """One frame per cell by seeking (not decoding the whole episode), timestamps burned in."""
+    from concurrent.futures import ThreadPoolExecutor
+
     dur = float(ffmpeg.probe(video)["format"]["duration"])
-    step = max(1.0, dur / (cols * rows))
-    ffmpeg.run(["-y", "-i", str(video), "-vf",
-                (f"fps=1/{step:.3f},scale=320:-1,drawtext=text='%{{pts\\:hms}}':x=4:y=4:fontsize=14:"
-                f"fontcolor=yellow:box=1:boxcolor=black@0.6,tile={cols}x{rows}"), "-frames:v", "1", str(out)])
+    n = cols * rows
+    times = [dur * (i + 0.5) / n for i in range(n)]
+    with ThreadPoolExecutor(4) as pool:
+        frames = list(pool.map(lambda t: _frame(str(video), t, 320), times))
+    w = 320
+    h = next((f.height for f in frames if f is not None), 180)
+    sheet = Image.new("RGB", (cols * w, rows * h))
+    font = ImageFont.load_default(16)
+    for i, (t, f) in enumerate(zip(times, frames, strict=True)):
+        if f is None:
+            continue
+        x, y = (i % cols) * w, (i // cols) * h
+        sheet.paste(f.resize((w, h)), (x, y))
+        d = ImageDraw.Draw(sheet)
+        d.rectangle([x, y, x + 62, y + 20], fill=(0, 0, 0))
+        d.text((x + 4, y + 2), mmss(t), font=font, fill=(255, 220, 0))
+    sheet.save(out, quality=85)
 
 
 def _frame(src: str, t: float, width: int) -> Image.Image | None:
@@ -61,35 +77,57 @@ def thumbnails(ep: Episode, plan: EditPlan, meta: Metadata, media: Media, sync: 
             cands.append((_sharpness(img), m, img))
     cands.sort(key=lambda c: -c[0])
     show = ep.show
-    head = ImageFont.truetype(str(show.font("heading")), 96)
-    small = ImageFont.truetype(str(show.font("body")), 40)
-    words = (meta.thumbnail_text or ep.job.title or show.name).upper()
+    head = ImageFont.truetype(str(show.font("heading")), 104)
+    small = ImageFont.truetype(str(show.font("body")), 36)
+    words = (meta.thumbnail_text or ep.job.title or show.name).replace("/", " ").upper().split()
+    lines, cur = [], ""
+    for w in words:                                    # wrap into a 560 px column
+        trial = f"{cur} {w}".strip()
+        if head.getlength(trial) > 560 and cur:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = trial
+    lines.append(cur)
+    from ..ffmpeg import run as ff_run
+    from .render import _face_curve, bg_filter
+
     out = []
-    for k, (_s, m, fimg) in enumerate(cands[:n]):
+    for k, (_s, m, _img) in enumerate(cands[:n]):
+        # background: the ride, framed like the episode, darkened
         bg = None
         if pov is not None:
-            bg = _frame(pov.files[0], sync.results[pov.id].to_rec(m), 1280)
+            try:
+                proc = ff_run(["-ss", f"{max(0.0, sync.results[pov.id].to_rec(m)):.2f}", "-i", pov.files[0],
+                               "-frames:v", "1", "-vf", bg_filter(show, 1280, 720), "-f", "image2pipe",
+                               "-c:v", "png", "-"], capture=True)
+                bg = Image.open(io.BytesIO(proc.stdout)).convert("RGB")
+            except (ffmpeg.FFmpegError, OSError):
+                bg = None
         canvas = (bg or Image.new("RGB", (1280, 720), (20, 40, 25))).resize((1280, 720))
-        canvas = Image.blend(canvas, Image.new("RGB", (1280, 720), (0, 0, 0)), 0.45).filter(ImageFilter.GaussianBlur(2))
-        fw = 720
-        fimg = fimg.resize((fw, int(fw * fimg.height / fimg.width)))
-        canvas.paste(fimg, (1280 - fw - 24, (720 - fimg.height) // 2))
+        canvas = Image.blend(canvas, Image.new("RGB", (1280, 720), (0, 0, 0)), 0.5).filter(ImageFilter.GaussianBlur(3))
+        # the face: lifted like the PiP, cropped tall and big on the right
+        try:
+            proc = ff_run(["-ss", f"{max(0.0, fs.to_rec(m)):.2f}", "-i", face.files[0], "-frames:v", "1", "-vf",
+                           f"scale=1280:-2,{_face_curve(show.pip.face_lift)}", "-f", "image2pipe", "-c:v", "png", "-"],
+                          capture=True)
+            fimg = Image.open(io.BytesIO(proc.stdout)).convert("RGB")
+        except (ffmpeg.FFmpegError, OSError):
+            continue
+        fw, fh = fimg.size
+        cw = int(fh * 0.92)                            # near-square crop around the centre
+        fimg = fimg.crop(((fw - cw) // 2, 0, (fw + cw) // 2, fh)).resize((660, int(660 * fh / cw)))
+        canvas.paste(fimg, (1280 - 660, (720 - fimg.height) // 2))
+        # fade the face's left edge into the dark background (opaque at the seam, clear 220 px in)
+        fade = Image.linear_gradient("L").rotate(-90, expand=True).resize((220, 720))   # 255 left -> 0 right
+        canvas.paste(Image.new("RGB", (220, 720), (0, 0, 0)), (1280 - 660, 0), fade.point(lambda v: int(v * 0.8)))
         d = ImageDraw.Draw(canvas)
-        lines, cur = [], ""
-        for w in words.split():
-            trial = f"{cur} {w}".strip()
-            if head.getlength(trial) > 520 and cur:
-                lines.append(cur)
-                cur = w
-            else:
-                cur = trial
-        lines.append(cur)
-        y = 360 - len(lines) * 55
+        y = 360 - len(lines[:4]) * 58
         for ln in lines[:4]:
-            d.text((40 + 4, y + 4), ln, font=head, fill=(0, 0, 0))
-            d.text((40, y), ln, font=head, fill=(255, 255, 255))
-            y += 110
-        d.text((44, 650), show.name.upper(), font=small, fill=(141, 198, 63))
+            d.text((44 + 5, y + 5), ln, font=head, fill=(0, 0, 0))
+            d.text((44, y), ln, font=head, fill=(255, 255, 255))
+            y += 116
+        d.text((46, 662), show.name.upper(), font=small, fill=(141, 198, 63))
         p = ep.out / f"thumbnail-{k + 1}.jpg"
         canvas.save(p, quality=90)
         out.append(p)

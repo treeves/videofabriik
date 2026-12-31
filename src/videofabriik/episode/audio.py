@@ -128,11 +128,14 @@ def mix(ep: Episode, media: Media, plan: EditPlan, log=print) -> Path:
     # ---- loudness: two-pass loudnorm to the show target, -1.5 dBTP
     tgt = show.audio.target_lufs
     pre = str(ep.work / "audio" / "premix.wav")
-    proc = ffmpeg.run(["-i", pre, "-af", f"loudnorm=I={tgt}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+    proc = ffmpeg.run(["-i", pre, "-af", f"loudnorm=I={tgt}:TP=-2.5:LRA=11:print_format=json", "-f", "null", "-"],
                       capture=True, loglevel="info")
     m = json.loads(re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr.decode()).group(0))
-    ln = (f"loudnorm=I={tgt}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+    ln = (f"loudnorm=I={tgt}:TP=-2.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
           f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
-    ffmpeg.run(["-y", "-i", pre, "-af", f"{ln},aresample={SR}", "-ar", str(SR), "-c:a", "pcm_s24le", str(out_wav)])
+    # AAC adds ~1-2 dB of inter-sample peaks on top of loudnorm's target, so a brickwall at -2.5 dBFS
+    # keeps the delivered file under -1 dBTP (Ep20 measured +0.65 dBTP without it)
+    ffmpeg.run(["-y", "-i", pre, "-af", f"{ln},aresample={SR},alimiter=limit=0.75:attack=2:release=60:level=disabled",
+                "-ar", str(SR), "-c:a", "pcm_s24le", str(out_wav)])
     log(f"  mixed {plan.duration / 60:.1f} min of audio to {tgt} LUFS")
     return out_wav

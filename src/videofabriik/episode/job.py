@@ -33,7 +33,7 @@ from .sync import Sync, sync
 from .transcribe import Transcript, apply_fixes, transcribe, write_markdown
 
 STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 2, "graphics": 2, "audio": 1,
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 1, "place": 1, "plan": 3, "graphics": 2, "audio": 2,
            "render": 1, "deliver": 1}
 
 

@@ -153,11 +153,14 @@ def write_markdown(tr: Transcript, path: Path, title: str = "") -> None:
 def caption_lines(words: list[Word], max_chars: int = 42, max_dur: float = 5.0, gap: float = 0.6) -> list[tuple[float, float, str]]:
     """Group words into caption lines: break on length, duration, pauses and sentence ends."""
     out, cur = [], []
-    for w in words:
+    for k, w in enumerate(words):
         if cur:
             text = " ".join(x.text for x in cur + [w])
-            if (len(text) > max_chars or w.end - cur[0].start > max_dur or w.start - cur[-1].end > gap
-                    or cur[-1].text.endswith((".", "?", "!"))):
+            # a sentence ending within the next word or two may run a little long rather than leave an orphan
+            ends_soon = any(x.text.endswith((".", "?", "!")) for x in words[k : k + 2])
+            limit = max_chars + 12 if ends_soon else max_chars
+            if (len(text) > limit or w.end - cur[0].start > max_dur + (1.0 if ends_soon else 0.0)
+                    or w.start - cur[-1].end > gap or cur[-1].text.endswith((".", "?", "!"))):
                 out.append((cur[0].start, cur[-1].end, " ".join(x.text for x in cur)))
                 cur = []
         cur.append(w)

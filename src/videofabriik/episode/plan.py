@@ -90,6 +90,7 @@ class Overlay(BaseModel):
     src_in: float = 0.0
     audio: bool = False
     opacity: float = 1.0
+    over_face: bool = False       # draw above the face windows (default: under, like the Premiere cuts)
     label: str = ""
     lines: list[str] = []         # text for cards / titles / lower thirds
 
@@ -376,6 +377,7 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
             kind = "image" if path.suffix.lower() in IMAGE_EXT else "video"
             ov.append(Overlay(id=f"ins{i}", kind=kind, src=str(path), out0=t0, out1=t1, x=x, y=y, w=w, h=h,
                               z=20, transition=trans, shadow=ins.size != "full", src_in=ins.src_in,
+                              over_face=ins.over_face or ins.size == "full",
                               audio=ins.audio and kind == "video", label=ins.about or path.name))
             if kind == "video" and ins.audio:
                 plan.cues.append(Cue(kind="grab", file=str(path), out0=t0, out1=t1, src_in=ins.src_in, gain_db=-8,

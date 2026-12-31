@@ -142,12 +142,17 @@ def fallback_metadata(ep: Episode, plan: EditPlan) -> Metadata:
     ep_label = f"Ep {job.episode}: " if job.episode is not None else ""
     title = f"{show.name} {ep_label}{job.title}".strip()
     body = (job.notes.strip() + "\n\n" if job.notes.strip() else "") + "\n".join(f"* {u}" for u in job.links)
+    # chapters from cut-ins you described (`about:`) and title-style cards; file names make bad chapters
+    described = {f"ins{i}" for i, ins in enumerate(job.inserts) if ins.about}
     chapters = [Chapter(at=0, title="Intro")]
-    for o in plan.overlays:
-        if o.kind in ("image", "video", "card") and o.out0 - chapters[-1].at >= 30:
-            chapters.append(Chapter(at=round(o.out0), title=o.label[:48]))
+    for o in sorted(plan.overlays, key=lambda o: o.out0):
+        named = o.id in described or (o.id.startswith("card") and o.kind == "title")
+        if named and o.out0 - chapters[-1].at >= 30:
+            chapters.append(Chapter(at=round(o.out0), title=o.label.split(" / ")[0][:48]))
+    words = job.title.split(" / ")[0].strip() if job.title else show.name
     return Metadata(titles=[title], description=body, chapters=chapters if len(chapters) >= 3 else [],
-                    tags=[show.name], thumbnail_text=job.title[:40])
+                    tags=[show.name, *[t.strip() for t in job.title.split("/") if t.strip()]],
+                    thumbnail_text=words[:40])
 
 
 def youtube_md(ep: Episode, meta: Metadata, source: str) -> str:

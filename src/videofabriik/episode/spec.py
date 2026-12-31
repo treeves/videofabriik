@@ -143,11 +143,11 @@ class AICfg(BaseModel):
 
 class Output(BaseModel):
     """x264 on detailed forest footage: veryfast is ~13x quicker than medium at the same size at this
-    bitrate (CRF 20 is ~35-45 Mb/s at 1440p, well above YouTube's ask), so it is the default."""
+    bitrate (CRF 20 gave 54 Mb/s on Ep20 at 1440p; CRF 22 ~35, still twice YouTube's ask), so it is the default."""
 
     height: int = 1440
     codec: Literal["h264", "hevc"] = "h264"
-    crf: int = 20
+    crf: int = 22
     preset: str = "veryfast"
 
 
@@ -233,6 +233,7 @@ class Insert(BaseModel):
     about: str = ""            # what it shows; helps the AI place it and describes it in the report
     src_in: float = 0.0        # for video grabs: where to start in the clip
     audio: bool = False        # play a video grab's own sound (ducked under the voice)
+    over_face: bool = False    # cover the face window too (default: the face stays on top)
 
 
 class LowerThird(BaseModel):

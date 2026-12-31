@@ -40,7 +40,7 @@ class Chunk(BaseModel):
 
 class EncodeCfg(BaseModel):
     codec: str = "h264"
-    crf: int = 20
+    crf: int = 22
     preset: str = "veryfast"
     threads: int = 0
     hwaccel: str = "none"     # none | vaapi (decode only; encode stays x264 for identical chunks)
@@ -126,6 +126,13 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
         n += 1
         return f"b{n}"
 
+    # cut-ins sit under the face windows (the house style); `over_face` / full-size ones go on top
+    flashes: list[tuple[float, float]] = [(c - o0, c - o0 + GLITCH_S) for c in plan.cuts if o0 < c < o1]
+    live = [o for o in plan.overlays if o.out1 > o0 and o.out0 < o1]
+    under = [o for o in live if o.kind in ("image", "video") and not o.over_face]
+    for o in under:
+        cur = _overlay(o, o.out0 - o0, o.out1 - o0, d, F, gfx, add_input, graph, cur, step, flashes, sth)
+
     # face windows
     lift = ep.show.pip.face_lift
     for i, fid in enumerate(faces[: len(plan.pip_rects)]):
@@ -152,10 +159,9 @@ def chunk_command(ep: Episode, media: Media, sync: Sync, plan: EditPlan, gfx: di
         graph.append(f"[{cur}][fa{i}]overlay={x}:{y}:eof_action=pass[{nxt}]")
         cur = nxt
 
-    # overlays (cut-ins, cards, titles, lower thirds, logo), z-order already sorted
-    flashes: list[tuple[float, float]] = [(c - o0, c - o0 + GLITCH_S) for c in plan.cuts if o0 < c < o1]
-    for o in plan.overlays:
-        if o.out1 <= o0 or o.out0 >= o1:
+    # everything else over the faces: cards, titles, lower thirds, logo (z-order already sorted)
+    for o in live:
+        if o in under:
             continue
         s, e = o.out0 - o0, o.out1 - o0           # chunk-relative; may run past either edge
         cur = _overlay(o, s, e, d, F, gfx, add_input, graph, cur, step, flashes, sth)
