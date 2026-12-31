@@ -307,10 +307,24 @@ def plan(
             picks[(j, i)] = pk
 
     # Cold open: slot 0 gets the strongest shot from anywhere in the trip; its clip isn't reused.
+    # A hook needs a clear subject doing something: crowds and letterboxed "fit" shots are out,
+    # and slow-mo, motion and people in frame count extra.
     first_dp = 0
     hook_unit = None
     if hook == "best":
-        hook_score = score[:, 0] + 0.5 * np.array([scorer.motion_level[m.id] for m, _ in units])
+        aspect = fmt.width / fmt.height
+        hook_score = np.full(u, -math.inf)
+        for j, (m, _) in enumerate(units):
+            if (j, 0) not in picks:
+                continue
+            a = analyses[m.id]
+            pk = picks[(j, 0)]
+            if framing(a, m, pk.src_in, slots[0].seconds, aspect).mode == "fit":
+                continue
+            i0, i1 = int(pk.src_in * PERSON_FPS), int((pk.src_in + slots[0].seconds) * PERSON_FPS) + 1
+            people = np.mean([bool(ps.boxes) for ps in a.persons[i0:i1]]) if a.persons[i0:i1] else 0.0
+            hook_score[j] = (score[j, 0] + 0.5 * scorer.motion_level[m.id] + 0.5 * people
+                             + (0.4 if m.slowmo_factor > 1 else 0.0))
         hook_unit = int(hook_score.argmax())
         if not math.isfinite(hook_score[hook_unit]):
             raise ValueError("no clip can fill the hook slot")
@@ -322,7 +336,9 @@ def plan(
 
     # Monotonic alignment over the remaining slots: best[i, j] = slot i takes unit j, units strictly
     # increasing in capture order. Back-to-back picks from one clip, or one activity, are penalized.
-    same_clip_penalty = 1.5  # reuse of a clip is necessarily back-to-back (units are in capture order)
+    # reuse of a clip is necessarily back-to-back (units are in capture order); highlights want
+    # distinct activities, so they pay more for it
+    same_clip_penalty = 4.0 if preset == "short-highlights" else 1.5
     same_activity_penalty = 0.5
     media_idx = np.array([clips.index(m) for m, _ in units])
     act_idx = np.array([activity[m.id] for m, _ in units])

@@ -58,6 +58,27 @@ At 125 BPM, 1 beat ≈ 0.48 s, 2 beats ≈ 0.96 s, 4 beats ≈ 1.92 s, 8 beats �
 Full-song `story` (long-form) keeps the rules measured from Tad's edits: 1–2 bar shots, hard cuts,
 cuts led by downbeats.
 
+### First result (test-project-1, Lone Digger, 16 bars)
+
+| | Before (`story` rules on a Short) | After (`short-highlights` + brief) |
+|---|---|---|
+| Shots in 31 s | 12 | 17 (16 cuts) |
+| Median shot | ~1.9 s, with four 3.9 s holds | 1.9 s: 2-beat ×6, 4-beat ×8, 8-beat ×1 |
+| Opening | First clip in capture order | Cold open on the slow-mo jump (Kufstein) |
+| Distinct clips | 12 | 17 of 18 (only the shaky selfie left out) |
+| Close | Whatever came last | 8-beat calm hold on the train window |
+| Beat sync | 100% within ±33 ms | 100% within ±33 ms (median −6 ms) |
+
+What the first run taught us, now encoded in the planner:
+- **A hook needs a clear subject doing something.** The first try scored the München Hbf crowd as
+  "strongest" (sharp and busy). Letterboxed "fit" shots are now excluded from the hook, and
+  slow-mo, motion and people in frame count extra.
+- **Back-to-back repeats of one clip read as padding.** For highlights a repeat is a last resort
+  (penalty 4.0, against 1.5 for `story`).
+- **Still open:** slot lengths are set before clips are assigned, so a slow-mo shot can land on a
+  2-beat slot (the TV tower) and two clips of one moment can sit back to back (Rathaus). Fixing
+  that needs slot lengths and shots chosen together, or the shot-list layer below.
+
 ## 3. How we give direction to the model
 
 Research on automatic editing splits the problem in layers. The creative decisions are made in
