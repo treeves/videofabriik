@@ -362,14 +362,17 @@ class Runner:
         meta = meta or ai_mod.fallback_metadata(ep, plan)
         out.write_text(ai_mod.youtube_md(ep, meta, source))
         (ep.work / "metadata.json").write_text(meta.model_dump_json(indent=1))
-        from .deliver import contact_sheet, export_otio, report, thumbnails
+        from .deliver import contact_sheet, export_otio, output_checks, report, thumbnails
 
         video = self._video_out()
         contact_sheet(video, ep.out / "contact-sheet.jpg")
         thumbnails(ep, plan, meta, self.load_json("media.json", Media), self.load_json("sync.json", Sync))
         export_otio(ep, plan, self.load_json("media.json", Media), self.load_json("sync.json", Sync),
                     ep.out / f"{ep.slug}.otio")
-        report(ep, plan, self.state, ep.out / "report.md")
+        checks = output_checks(video, plan)
+        for c in checks:
+            self.log(f"   {c}")
+        report(ep, plan, self.state, ep.out / "report.md", checks)
         self.log(f"   deliverables in {ep.out}")
 
 

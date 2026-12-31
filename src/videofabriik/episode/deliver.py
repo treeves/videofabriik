@@ -154,13 +154,37 @@ def export_otio(ep: Episode, plan: EditPlan, media: Media, sync: Sync, out: Path
     return out
 
 
-def report(ep: Episode, plan: EditPlan, state: dict, out: Path) -> Path:
+def output_checks(video: Path, plan: EditPlan) -> list[str]:
+    """Facts about the delivered file, so a run can be trusted without opening it."""
+    import json as _json
+    import re as _re
+
+    info = ffmpeg.probe(video)
+    v = next(s for s in info["streams"] if s["codec_type"] == "video")
+    a = next((s for s in info["streams"] if s["codec_type"] == "audio"), None)
+    vd = float(v.get("duration", info["format"]["duration"]))
+    ad = float(a.get("duration", 0)) if a else 0.0
+    proc = ffmpeg.run(["-i", str(video), "-vn", "-af", "loudnorm=print_format=json", "-f", "null", "-"],
+                      capture=True, loglevel="info")
+    m = _re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", proc.stderr.decode())
+    lufs = _json.loads(m.group(0)) if m else {}
+    size = video.stat().st_size
+    return [
+        f"file: {size / 1e9:.2f} GB, {size * 8 / max(vd, 1) / 1e6:.1f} Mb/s average",
+        (f"video {v['width']}x{v['height']} {v.get('codec_name')} {vd:.2f}s; audio {ad:.2f}s "
+        f"(A/V difference {abs(vd - ad) * 1000:.0f} ms); plan {plan.duration:.2f}s"),
+        f"loudness {lufs.get('input_i', '?')} LUFS integrated, true peak {lufs.get('input_tp', '?')} dBTP",
+    ]
+
+
+def report(ep: Episode, plan: EditPlan, state: dict, out: Path, checks: list[str] | None = None) -> Path:
     kept = sum(p.m1 - p.m0 for p in plan.pieces)
     span = (plan.pieces[-1].m1 - plan.pieces[0].m0) if plan.pieces else 0
     lines = [f"# {ep.show.name}: {ep.job.title}", "",
              f"- video: {mmss(plan.duration)} ({plan.width}x{plan.height} @ {plan.fps}), intro {plan.body_start:.1f}s",
              f"- kept {kept / 60:.1f} of {span / 60:.1f} min of the ride ({ep.job.pace} pace, {len(plan.pieces)} pieces)",
-             f"- captions: {len(plan.captions)} lines, burned in: {ep.show.captions.burn_in}", "",
+             f"- captions: {len(plan.captions)} lines, burned in: {ep.show.captions.burn_in}",
+             *[f"- {c}" for c in checks or []], "",
              "## On screen", "", "| from | to | what |", "|---|---|---|"]
     for o in plan.overlays:
         lines.append(f"| {mmss(o.out0)} | {mmss(o.out1)} | {o.kind}: {o.label} |")
