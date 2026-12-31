@@ -251,7 +251,9 @@ class Runner:
         ep = self.ep
         show_yaml = ep.show.root / "show.yaml"
         files = [ep.resolve(i.file) for i in ep.job.inserts if i.file]
+        placed = ep.work / "placed.json"   # its content, not just its key: a forced re-prep changes it
         key = _h(VERSION["plan"], self.keys["sync"], self.keys["transcribe"], self.keys["place"],
+                 placed.read_text() if placed.is_file() else "",
                  (ep.dir / "job.yaml").read_text(), show_yaml.read_text() if show_yaml.is_file() else "",
                  _files_key(files), self._encode_cfg().model_dump())
         out = ep.work / "plan.json"
