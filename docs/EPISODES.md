@@ -199,15 +199,16 @@ master and placed at the moments the published cut used them, mostly by phrase.
 | sync | 3 s (POV +20.971 s, -70 ppm; face +25.785 s, +3.8 ppm; same values as on fw13) |
 | transcribe | 306 s for 13.8 min (large-v3-turbo, batched, 6 threads) |
 | plan, graphics, audio | 95 s |
-| render | 21 min (12.5 min of 1440p, 16 fps, one chunk at a time) |
-| deliver | ~1-2 min |
+| render | 21 min (12.5 min of 1440p, 16-17 fps, one chunk at a time) |
+| deliver | 47 s (captions, thumbnails, contact sheet, OTIO, output checks) |
 
 Total about 31 minutes of machine time for a 12.5-minute episode, with nobody touching it. The
 result matches the published Ep20's structure: glitch intro, title card, lower third, rough-edged
 face PiP over the ride, every cut-in at its moment, the music bed in and out. Differences from the
 published cut: `pace: natural` removed 25 s of pauses (the published cut kept the take whole); the
 POV in the published cut was a little more zoomed; Toko MOGRT animations are replaced by ffmpeg
-glitches. Audio and video lengths match to the millisecond; loudness lands on -14.0 LUFS.
+glitches. The delivered file: 4.07 GB at 43.5 Mb/s (CRF 22), audio and video both 748.23 s,
+-14.01 LUFS integrated, -2.26 dBTP true peak.
 
 Lessons that are now defaults: thread every scale filter (single-threaded swscale cost 5x), x264
 `veryfast` (13x quicker than `medium` at the same size on this footage), one chunk at a time
