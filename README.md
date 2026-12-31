@@ -1,11 +1,12 @@
-# videofabrik
+# videofabriik
 
 Beat-synced video montages from a folder of clips and a song. Output targets are YouTube Shorts and
 Instagram Reels (9:16), and full-song 16:9 videos. You fine-tune in a small browser studio, and any
 timeline can go to Premiere Pro via OpenTimelineIO / FCP7 XML.
 
-**Status: Phase 0.** The toolchain, music analysis, the reference-edit study and the timeline model
-exist. Ingest, the planner, the renderer, export and the studio are next. See
+**Status: Phase 1 in progress.** Done: the toolchain, music analysis, the reference-edit study, the
+timeline model, ingest with proxies, and clip analysis (shots, quality, motion, people, 9:16 crop
+path). Next: the planner, the Shorts renderer, and the OTIO/XML export. See
 [docs/DESIGN.md](docs/DESIGN.md) for the architecture, tool choices and roadmap.
 
 ## Setup (WSL / Linux)
@@ -23,11 +24,17 @@ PyTorch comes from the CPU-only index (no CUDA needed).
 ```bash
 uv run vf analyze-song song.mp3                 # beats, downbeats, tempo, per-beat energy -> work/analysis/
 uv run vf study-reference edit.mp4 [--audio a]  # how an existing edit's cuts sit on the beat grid
+uv run vf ingest work/<project>                 # catalog work/<project>/clips + 540p all-intra proxies
+uv run vf analyze-clips work/<project>          # per-clip quality/motion/people curves + review/clips.jpg
 ```
+
+A project is a folder under `work/` with the source clips in `clips/` (or point `--clips` anywhere,
+such as a folder on `C:`). Paths inside the project are stored relative, so a project folder can be
+moved or copied to another machine.
 
 ## Layout
 
-- `src/videofabrik/`: the engine (analysis, timeline model, and soon ingest, planner, render, export, studio)
+- `src/videofabriik/`: the engine (ingest, analysis, timeline model, and soon planner, render, export, studio)
 - `docs/DESIGN.md`: the design
 - `work/`: per-project media, proxies, caches and renders (gitignored, never committed)
 - `tools/`: vendored binaries (gitignored)

@@ -1,8 +1,8 @@
 import itertools
 import os
 
-from videofabrik.config import to_windows_path
-from videofabrik.timeline.model import OutputFormat, Segment, SongRef, Timeline
+from videofabriik.config import to_windows_path
+from videofabriik.timeline.model import OutputFormat, Segment, SongRef, Timeline
 
 
 def _timeline(n_beats: int = 400, bpm: float = 115.38, offset: float = 0.3) -> Timeline:
@@ -47,9 +47,9 @@ def test_catalog_paths_are_relative_inside_project(tmp_path):
     import json
     import shutil
 
-    from videofabrik.media.ingest import parse_iso6709, slowmo_factor
-    from videofabrik.project import Project
-    from videofabrik.timeline.model import MediaRef
+    from videofabriik.media.ingest import parse_iso6709, slowmo_factor
+    from videofabriik.project import Project
+    from videofabriik.timeline.model import MediaRef
 
     root = tmp_path / "proj"
     (root / "clips").mkdir(parents=True)

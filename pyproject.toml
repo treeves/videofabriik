@@ -1,5 +1,5 @@
 [project]
-name = "videofabrik"
+name = "videofabriik"
 version = "0.1.0"
 description = "Beat-synced video montage engine: clips + song -> edited timeline -> Shorts/Reels or full-song videos, with Premiere handoff."
 readme = "README.md"
@@ -33,7 +33,7 @@ studio = [
 ]
 
 [project.scripts]
-vf = "videofabrik.cli:app"
+vf = "videofabriik.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.8"]
@@ -43,7 +43,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/videofabrik"]
+packages = ["src/videofabriik"]
 
 # CPU-only PyTorch: this box has an AMD iGPU (no CUDA), and the CUDA wheels are ~2 GB of dead weight.
 [tool.uv.sources]

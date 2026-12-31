@@ -1,4 +1,4 @@
-# videofabrik: design
+# videofabriik: design
 
 Turn a folder of clips plus a song into a beat-synced montage. First target: YouTube Shorts and
 Instagram Reels (9:16, ≤60 s by default). Later: full-song 16:9 videos like
@@ -6,7 +6,7 @@ Instagram Reels (9:16, ≤60 s by default). Later: full-song 16:9 videos like
 
 The engine produces a strong first cut automatically, and a small music-aware studio app handles
 the fine-tuning. **Where the final export happens depends on the output** (decided 2026-12-31):
-Shorts render straight out of videofabrik, and full-song cuts go to Premiere Pro to be finished.
+Shorts render straight out of videofabriik, and full-song cuts go to Premiere Pro to be finished.
 
 ---
 
@@ -74,8 +74,8 @@ are cached by content hash, so a re-plan after you add three clips analyzes only
 
 | Output | Cut and music decisions | Finishing and export |
 |---|---|---|
-| **Shorts / Reels** | videofabrik (auto-cut, then the studio) | **videofabrik's ffmpeg renderer**, giving an MP4 ready to upload. No Premiere step |
-| **Full-song videos** | videofabrik (auto-cut, then the studio) | **Premiere Pro**: titles, color, stabilization, Media Encoder export (AMF hardware encode on Windows) |
+| **Shorts / Reels** | videofabriik (auto-cut, then the studio) | **videofabriik's ffmpeg renderer**, giving an MP4 ready to upload. No Premiere step |
+| **Full-song videos** | videofabriik (auto-cut, then the studio) | **Premiere Pro**: titles, color, stabilization, Media Encoder export (AMF hardware encode on Windows) |
 
 What follows from that:
 
@@ -91,7 +91,7 @@ What follows from that:
 
 ### The timeline is beat-indexed
 
-`timeline.json` (see `src/videofabrik/timeline/model.py`) positions every segment by **beat index**
+`timeline.json` (see `src/videofabriik/timeline/model.py`) positions every segment by **beat index**
 on the song's beat grid, not by seconds. As a result:
 
 - cuts stay on the music through every edit, and "one bar longer" is just `+4`
@@ -268,8 +268,8 @@ A small local web app, served from WSL and opened in your Windows browser at `lo
 ## 5. Repo and work-dir layout
 
 ```
-videofabrik/
-  src/videofabrik/
+videofabriik/
+  src/videofabriik/
     cli.py               vf doctor | analyze-song | study-reference | ingest | analyze-clips | (plan | render | export | studio)
     config.py            binary resolution, work dir, WSL→Windows path mapping
     project.py           project folder layout; catalog paths stored relative, so projects can move

@@ -11,7 +11,7 @@ from rich.table import Table
 
 from . import config
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="videofabrik: beat-synced montages")
+app = typer.Typer(no_args_is_help=True, add_completion=False, help="videofabriik: beat-synced montages")
 console = Console()
 
 
