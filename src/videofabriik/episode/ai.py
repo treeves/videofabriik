@@ -51,18 +51,23 @@ class Metadata(BaseModel):
 
 
 PREP_SYSTEM = """You prepare a talking-head episode recorded on a mountain-bike ride for its edit.
-You get the transcript with master-clock times (seconds), and possibly a list of cut-ins (screen grabs,
-photos, screen recordings) with file names, notes and the images themselves.
+You get the transcript as one line per sentence, each starting with its time in seconds on the master
+clock, and possibly a list of cut-ins (screen grabs, photos, screen recordings) with file names, notes
+and the images themselves.
 
 screen_title: only when the request asks for one. It is the line under the show name on the title
-card, like "Experience Workspace / adaptTo() / DC & Munich UG's" or "Global Developer Collective":
-the episode's main topics in the order discussed, joined by " / ", proper nouns spelled as the
-speaker's community spells them, under 60 characters, no episode number. Otherwise null.
+card, e.g. "Global Developer Collective" or "Managed CDN / Redirects / AEM 6.6": the episode's two to
+four main topics in the order discussed, joined by " / ", named the way the speaker names them,
+under 60 characters, no episode number. Otherwise null.
 
-placements: for each listed cut-in, the moment the speaker starts talking about what it shows, so it
-appears as the topic comes up. Use a time from the transcript, never one outside it. Keep two cut-ins
-at least 8 seconds apart unless they are clearly about the same moment. If nothing matches, place it
-where it fits the topic best and say so in the reason. An empty list when there are no cut-ins."""
+placements: for each listed cut-in, the time of the sentence where the speaker starts talking about
+what it shows (the bracketed time at the start of that line), so it appears as the topic comes up.
+- Never place one inside the "keep clear" windows: the title card and things already on screen.
+- Keep cut-ins at least 8 seconds apart unless they show the same moment.
+- They are listed in the order the host expects them to appear. When the transcript does not settle
+  where one goes, keep that order: put it after the previous cut-in's topic and before the next one's.
+- If nothing matches, place it where it fits the topic best and say so in the reason.
+Return an empty list when there are no cut-ins."""
 
 META_SYSTEM = """You write the YouTube packaging for one episode of a video podcast recorded on a
 mountain-bike ride. Write in the host's own voice, learned from the past episodes below: first person,
@@ -85,15 +90,31 @@ use only what the transcript, the host's notes and the provided links say.
 # ------------------------------------------------------------------ helpers
 
 
-def _transcript_text(tr: Transcript, plan: EditPlan | None = None) -> str:
+def sentences(words: list, max_words: int = 28, gap: float = 1.2) -> list[tuple[float, str]]:
+    """Word-timed sentences: (start, text). Whisper's segments run ~30 s, too coarse to place a grab."""
+    out, cur = [], []
+    for w in words:
+        if cur and (w.start - cur[-1].end > gap or len(cur) >= max_words):
+            out.append((cur[0].start, " ".join(x.text for x in cur)))
+            cur = []
+        cur.append(w)
+        if w.text.endswith((".", "?", "!")):
+            out.append((cur[0].start, " ".join(x.text for x in cur)))
+            cur = []
+    if cur:
+        out.append((cur[0].start, " ".join(x.text for x in cur)))
+    return out
+
+
+def _transcript_text(tr: Transcript, plan: EditPlan | None = None, words: list | None = None) -> str:
     lines = []
-    for s in tr.segments:
+    for t, text in sentences(words if words is not None else tr.words):
         if plan is None:
-            lines.append(f"[{s.start:.1f}] {s.text}")
+            lines.append(f"[{t:.1f}] {text}")
         else:
-            o = plan.m2o(s.start)
+            o = plan.m2o(t)
             if o is not None:
-                lines.append(f"[{mmss(o)} = {o:.0f}s] {s.text}")
+                lines.append(f"[{mmss(o)} = {o:.0f}s] {text}")
     return "\n".join(lines)
 
 
@@ -163,6 +184,33 @@ def needs_prep(ep: Episode) -> tuple[bool, list[int]]:
     return (not ep.job.title.strip()), unplaced
 
 
+def _body_and_keep_clear(ep: Episode, tr: Transcript) -> tuple[list, list[str]]:
+    """The words the episode keeps (slate chatter dropped), and windows already taken on screen."""
+    from .anchors import AnchorError, resolve
+    from .plan import slate_bounds
+
+    words = tr.words
+    i0, i1 = slate_bounds(words)
+    body = words[i0 : i1 + 1]
+    keep = []
+    if body and ep.show.title_card:
+        tc = ep.show.title_card
+        t = body[0].start - ep.job.trim.head + tc.start
+        keep.append(f"[{t:.1f} - {t + tc.duration + 1.0:.1f}] the title card")
+    prev = body[0].start if body else 0.0
+    for i, ins in enumerate(ep.job.inserts):
+        try:
+            m = resolve(ins.at, words, after=prev)
+        except AnchorError:
+            continue
+        if m is None:
+            continue
+        label = " / ".join(ins.card.lines) if ins.card else (ins.about or ins.file or f"cut-in {i}")
+        keep.append(f"[{m:.1f} - {m + ins.duration:.1f}] already placed: {label}")
+        prev = m
+    return body, keep
+
+
 def prep(ep: Episode, tr: Transcript, provider) -> Prep:
     want_title, todo = needs_prep(ep)
     images, listing = [], []
@@ -177,10 +225,13 @@ def prep(ep: Episode, tr: Transcript, provider) -> Prep:
                 images.append(jpeg)
                 line += f" (image {len(images)})"
         listing.append(line)
+    body, keep_clear = _body_and_keep_clear(ep, tr)
     text = (f"Show: {ep.show.name}\nEpisode: {ep.job.episode}\nHost notes: {ep.job.notes or '(none)'}\n\n"
             f"screen_title wanted: {'yes' if want_title else 'no (return null)'}\n\n"
-            + ("Cut-ins (images above, in order):\n" + "\n".join(listing) if listing else "Cut-ins: none")
-            + "\n\nTranscript (master-clock seconds):\n" + _transcript_text(tr))
+            + ("Cut-ins, in the order expected (images above, in order):\n" + "\n".join(listing)
+               if listing else "Cut-ins: none")
+            + ("\n\nKeep clear (master-clock seconds):\n" + "\n".join(keep_clear) if keep_clear else "")
+            + "\n\nTranscript, one sentence per line (master-clock seconds):\n" + _transcript_text(tr, words=body))
     try:
         res: Prep = provider.structured(PREP_SYSTEM, text, Prep, images=images, effort="medium")
     except Exception:

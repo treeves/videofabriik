@@ -356,21 +356,8 @@ class Runner:
         if plan_only:
             return key, [out]
         plan = self.load_json("plan.json", plan_mod.EditPlan)
-        tr = Transcript.load(ep.work / "transcript.json")
         cap_mod.write_sidecars(ep.show, plan, ep.out, ep.slug)
-        provider, why = ai_mod.provider_for(ep)
-        meta, source = None, "the fallback template (no AI)"
-        if provider is not None:
-            try:
-                meta = ai_mod.metadata(ep, tr, plan, provider)
-                source = f"{provider.name} ({provider.model})"
-            except Exception as e:  # noqa: BLE001  (a packaging hiccup must not fail an overnight render)
-                self.log(f"   AI metadata failed: {e}; using the template")
-        else:
-            self.log(f"   AI metadata skipped: {why}")
-        meta = meta or ai_mod.fallback_metadata(ep, plan)
-        out.write_text(ai_mod.youtube_md(ep, meta, source))
-        (ep.work / "metadata.json").write_text(meta.model_dump_json(indent=1))
+        meta = self.package()
         from .deliver import contact_sheet, export_otio, output_checks, report, thumbnails
 
         video = self._video_out()
@@ -383,6 +370,49 @@ class Runner:
             self.log(f"   {c}")
         report(ep, plan, self.state, ep.out / "report.md", checks)
         self.log(f"   deliverables in {ep.out}")
+
+
+    # ---------------------------------------------------------------- packaging
+
+    def package(self, force: bool = False):
+        """YouTube packaging from the plan and transcript alone (no render needed): out/youtube.md.
+
+        Cached in work/metadata.json against everything it reads, so deliver reuses what
+        `vf job package` already wrote instead of asking the model a second time."""
+        ep = self.ep
+        plan_path = ep.work / "plan.json"
+        if not plan_path.is_file():
+            raise JobError("no plan yet: run `vf job run <job> --until plan` first")
+        plan = plan_mod.EditPlan.model_validate_json(plan_path.read_text())
+        tr = Transcript.load(ep.work / "transcript.json")
+        key = _h("package", 2, plan_path.read_text(), (ep.work / "transcript.json").stat().st_size,
+                 ep.show.ai.model_dump(), ep.job.links, ep.job.notes, ep.job.episode, ep.job.date,
+                 _files_key([ep.show.root / "examples.yaml"]))
+        cache, key_file = ep.work / "metadata.json", ep.work / "metadata.key"
+        meta, source = None, "the fallback template (no AI)"
+        if not force and cache.is_file() and key_file.is_file() and key_file.read_text().split("\n")[0] == key:
+            meta = ai_mod.Metadata.model_validate_json(cache.read_text())
+            source = key_file.read_text().split("\n")[1] if "\n" in key_file.read_text() else source
+            self.log(f"   packaging: reusing what {source} wrote")
+        else:
+            provider, why = ai_mod.provider_for(ep)
+            if provider is not None:
+                try:
+                    t0 = time.time()
+                    meta = ai_mod.metadata(ep, tr, plan, provider)
+                    source = f"{provider.name} ({provider.model})"
+                    self.log(f"   packaging written by {source} in {time.time() - t0:.0f}s")
+                except Exception as e:  # noqa: BLE001  (a packaging hiccup must not fail an overnight render)
+                    self.log(f"   AI packaging failed: {e}; using the template")
+            else:
+                self.log(f"   AI packaging skipped: {why}")
+            if meta is None:
+                meta = ai_mod.fallback_metadata(ep, plan)
+            else:   # only cache what the model wrote; a template run should retry the model next time
+                cache.write_text(meta.model_dump_json(indent=1))
+                key_file.write_text(f"{key}\n{source}")
+        (ep.out / "youtube.md").write_text(ai_mod.youtube_md(ep, meta, source))
+        return meta
 
 
 def nice_self(nice: int) -> None:

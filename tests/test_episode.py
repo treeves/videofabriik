@@ -212,3 +212,68 @@ def test_untitled_episode_without_ai_keeps_a_clean_title_card(tmp_path, monkeypa
     ep.show.ai.provider = None
     llm, why = ai.provider_for(ep)
     assert llm is None and "provider" in why
+
+
+def test_sentences_split_on_punctuation_gaps_and_length():
+    from videofabriik.episode.ai import sentences
+
+    w = _words("one two three. four five six seven", gaps={5: 2.0})
+    got = sentences(w, max_words=28, gap=1.2)
+    assert [t for _, t in got] == ["one two three.", "four five", "six seven"]
+    assert got[1][0] == pytest.approx(w[3].start)
+    assert len(sentences(_words(" ".join(["x"] * 60)), max_words=28)) == 3
+
+
+def test_clear_spot_moves_auto_cut_ins_off_overlays():
+    from videofabriik.episode.plan import _clear_spot
+
+    warn: list[str] = []
+    blocks = [(10.0, 17.0, "title card"), (20.0, 26.0, "a card")]
+    assert _clear_spot(12.0, 18.0, False, blocks, "x", warn) == pytest.approx((26.4, 32.4))
+    assert "moved" in warn[-1]
+    t0, t1 = _clear_spot(12.0, 60.0, True, blocks, "rec", warn)      # sticky: keeps its end
+    assert t0 == pytest.approx(26.4) and t1 == 60.0
+    assert _clear_spot(30.0, 35.0, False, blocks, "free", warn) == (30.0, 35.0)
+    far = [(10.0, 50.0, "long recording")]
+    assert _clear_spot(12.0, 15.0, False, far, "y", warn) == (12.0, 15.0)   # > 25 s away: left as placed
+    assert "no clear spot" in warn[-1]
+
+
+def test_prep_prompt_drops_slate_and_lists_keep_clear(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "", "inserts": [
+        {"card": {"lines": ["Let's talk"]}, "at": "00:20", "duration": 5},
+        {"file": "grabs/bridge.jpg", "about": "the bridge"}]})
+    words = _words("GoPro, start recording. Hi there and welcome. We crossed the bridge today.", start=1.0)
+    tr = Transcript(source="x", model="m", language="en", duration=60,
+                    segments=[Segment(start=1, end=10, text="", words=words)])
+    llm = FakeGrok()
+    ai.prep(ep, tr, llm)
+    text = llm.calls[0]["text"]
+    assert "GoPro" not in text and "Hi there and welcome." in text
+    assert "the title card" in text and "already placed: Let's talk" in text
+    assert "Experience Workspace / adaptTo() / DC" not in ai.PREP_SYSTEM       # no Ep20 answer in the prompt
+
+
+def test_package_is_cached_for_deliver(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+    from videofabriik.episode import job as job_mod
+    from videofabriik.episode.plan import EditPlan, Piece
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "episode": 3})
+    work = ep.dir / "work"
+    work.mkdir()
+    (work / "plan.json").write_text(EditPlan(width=640, height=360, fps=30, duration=120,
+                                             pieces=[Piece(m0=0, m1=120, out0=0)]).model_dump_json())
+    Transcript(source="x", model="m", language="en", duration=120, segments=[
+        Segment(start=1, end=3, text="hello", words=_words("hello", 1.0))]).save(work / "transcript.json")
+    llm = FakeGrok()
+    monkeypatch.setattr(ai, "provider_for", lambda ep: (llm, ""))
+    r = job_mod.Runner(ep.dir, echo=lambda m: None)
+    r.package()
+    r.package()
+    assert sum(c["schema"] == "Metadata" for c in llm.calls) == 1
+    assert "written by grok (grok-4.7)" in (ep.dir / "out" / "youtube.md").read_text()
+    r.package(force=True)
+    assert sum(c["schema"] == "Metadata" for c in llm.calls) == 2

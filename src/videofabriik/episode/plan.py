@@ -205,6 +205,27 @@ def box(size: str, position: str, iw: int, ih: int, W: int, H: int, pip: tuple[i
     return x, min(max(0, y), H - h), w, h
 
 
+def _clear_spot(t0: float, t1: float, sticky: bool, blocks: list[tuple[float, float, str]], what: str,
+                warnings: list[str], max_shift: float = 25.0, gap: float = 0.4) -> tuple[float, float]:
+    """Move an auto-placed cut-in later until it overlaps nothing (title card, cards, other cut-ins).
+
+    Sticky ones (`until:`) keep their end and shrink; the rest keep their length. Gives up after
+    `max_shift` seconds and leaves it where the model put it, with a warning."""
+    start0, dur = t0, t1 - t0
+    for _ in range(len(blocks) + 1):
+        hit = next(((b0, b1, lab) for b0, b1, lab in sorted(blocks) if t0 < b1 + gap and b0 - gap < t1), None)
+        if hit is None:
+            if t0 > start0:
+                warnings.append(f"{what}: moved {t0 - start0:.1f}s later to clear the overlays around it")
+            return t0, t1
+        t0 = hit[1] + gap
+        t1 = max(t1, t0 + 2.0) if sticky else t0 + dur
+        if t0 - start0 > max_shift:
+            break
+    warnings.append(f"{what}: overlaps {hit[2]!r} and no clear spot within {max_shift:.0f}s; left as placed")
+    return start0, start0 + dur
+
+
 # ------------------------------------------------------------------ plan
 
 
@@ -334,8 +355,12 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
                           lines=[name.upper(), title.upper()], label=f"lower third: {name}"))
 
     # ---- cut-ins
+    # Times first, in list order (phrase anchors search forward from the previous cut-in), then
+    # overlays: fixed ones (`at:` given) as asked, auto-placed ones (AI or `about:` match) moved
+    # off the title card, text cards and other cut-ins they would land on.
     prev = start
     placed = placed or {}
+    specs = []
     for i, ins in enumerate(job.inserts):
         what = f"inserts[{i}]" + (f" ({ins.file})" if ins.file else "")
         try:
@@ -343,7 +368,8 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
         except AnchorError as e:
             warnings.append(f"{e}; skipped")
             continue
-        if m is None:
+        auto = m is None
+        if auto:
             m = placed.get(i)
             if m is None and ins.about:   # no AI: try the description's words in the transcript
                 hit = find_phrase(words, ins.about, prev)
@@ -361,6 +387,20 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
         if t1 <= t0 + 0.5:
             warnings.append(f"{what}: ends before it starts ({t0:.1f}-{t1:.1f}s); using duration {ins.duration}s")
             t1 = t0 + ins.duration
+        specs.append((i, ins, what, auto, t0, t1, u is not None))
+        prev = m
+
+    def blockers() -> list[tuple[float, float, str]]:
+        return [(o.out0, o.out1, o.label) for o in ov if o.kind in ("title", "card", "image", "video")]
+
+    for i, ins, what, auto, t0, t1, sticky in sorted(specs, key=lambda sp: sp[3]):   # fixed first
+        if auto:
+            t0, t1 = _clear_spot(t0, t1, sticky, blockers(), what, warnings)
+        else:
+            for b0, b1, label in blockers():
+                if t0 < b1 and b0 < t1:
+                    warnings.append(f"{what} overlaps {label!r} ({b0:.1f}-{b1:.1f}s); kept where `at:` puts it")
+                    break
         t1 = min(t1, body_end - 0.5)
         if ins.card is not None and ins.card.style == "title":
             ov.append(Overlay(id=f"card{i}", kind="title", src=f"gfx/card{i}.png", out0=t0, out1=t1, x=0, y=0,
@@ -392,7 +432,6 @@ def build(ep: Episode, media: Media, sync: Sync, tr: Transcript, intro: Path | N
             if sfx and trans != "cut":
                 plan.cues.append(Cue(kind="sfx", file=str(show.path(sfx[(2 * i + k) % len(sfx)])), out0=tt - 0.05,
                                      gain_db=show.transitions.sfx_gain_db))
-        prev = m
 
     # ---- logo bug
     lb = show.logo_bug

@@ -148,8 +148,18 @@ available as `provider: grok`.
   published description.
 - Chapters are made YouTube-valid after the call (first at 0:00, at least 10 s apart, none past the
   end) and land in `youtube.md` under "In this video:", the way the published descriptions do it.
+- The model sees the transcript one sentence per line with word-accurate times (Whisper's own
+  segments run ~30 s, too coarse to place a grab), only the part of the take the episode keeps
+  (no "GoPro, start recording"), and "keep clear" windows: the title card and anything already
+  placed with an explicit `at:`. Cut-ins are listed in the order you expect them; it keeps that
+  order when the transcript does not decide.
+- After the call, an auto-placed cut-in that still lands on the title card, a text card or another
+  cut-in moves later until it is clear (up to 25 s; a sticky one keeps its end). Explicit `at:`
+  values are never moved, only warned about.
 - Placements and the title are logged with the model's one-line reason, and kept in
   `work/placed.json`. An explicit `at:` or `title:` always wins; the model only fills gaps.
+- `vf job package <job>` writes `out/youtube.md` from the plan alone, so you can read and redo the
+  packaging without a render (`--force` asks the model again). The final deliver step reuses it.
 - Without a key the job still finishes: unplaced cut-ins try a text match of `about:` against the
   transcript (and are skipped with a warning if it fails), the title card shows "EP n" alone, and
   `youtube.md` comes from a template built from your notes and links.

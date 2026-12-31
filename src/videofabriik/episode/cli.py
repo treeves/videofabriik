@@ -79,6 +79,18 @@ def job_run(
     r.run(until=until, force=[s for s in force.split(",") if s])
 
 
+@job_app.command("package")
+def job_package(job: str, force: bool = False) -> None:
+    """Write out/youtube.md (titles, description, chapters, tags) from the plan: no render needed.
+
+    Run `vf job run <job> --until plan` first. The final render's deliver step reuses this result."""
+    from .job import Runner
+
+    r = Runner(job, echo=console.print)
+    r.package(force=force)
+    console.print(f"[green]packaging:[/] {r.ep.out / 'youtube.md'}")
+
+
 @job_app.command("check")
 def job_check(job: str) -> None:
     """Validate a job before letting it run overnight: files, kit, phrases, layout previews."""
