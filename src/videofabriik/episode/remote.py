@@ -68,6 +68,11 @@ def push(ep: Episode, host: str, run: bool = True, with_work: bool = False, log=
     show_dir = ep.show.root
     _rsync(f"{show_dir}/", f"{h.ssh}:{_remote_path(h, 'shows', show_dir.name)}/", ["rendered/"], log)
     excl = [] if with_work else ["work/", "out/"]
+    if ep.job.fetch.sources:   # the remote pulls its own footage (fetch stage); don't ship it from here
+        excl.append("sources/")
+        log(f"[dim]sources/ not copied: {host} fetches them from {ep.job.fetch.sources}[/]")
+    if ep.job.fetch.grabs:
+        excl.append("grabs/")
     _rsync(f"{ep.dir}/", f"{h.ssh}:{_remote_path(h, 'jobs', ep.slug)}/", excl, log)
     if run:
         start(ep, host, log=log)

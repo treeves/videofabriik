@@ -171,7 +171,18 @@ def render_all(ep: Episode, plan: EditPlan) -> dict[str, str]:
     for o in plan.overlays:
         p = ep.work / o.src if o.src.startswith("gfx/") else None
         if o.kind == "title":
-            title_card(show, o.lines, W, H).save(p)   # the episode title card and title-style cards
+            # the episode title card and title-style cards: drawn full-canvas, stored cropped to the
+            # text so the compositor moves a small picture instead of a 2560x1440 one every frame
+            img = title_card(show, o.lines, W, H)
+            x0, y0, x1, y1 = img.getbbox() or (0, 0, 2, 2)
+            x0, y0 = x0 // 2 * 2, y0 // 2 * 2
+            img.crop((x0, y0, x0 + (x1 - x0 + 1) // 2 * 2, y0 + (y1 - y0 + 1) // 2 * 2)).save(p)
+            out[f"{o.id}.xy"] = f"{x0},{y0}"
+        elif o.kind in ("image", "logo"):
+            # stills scaled once here rather than per frame in ffmpeg
+            p = gfx / f"{o.id}.png"
+            with Image.open(o.src) as im:
+                im.convert("RGBA").resize((o.w, o.h), Image.Resampling.LANCZOS).save(p)
         elif o.kind == "lower_third":
             lower_third(show, o.lines[0], o.lines[1] if len(o.lines) > 1 else "", o.w, o.h).save(p)
         elif o.kind == "card":

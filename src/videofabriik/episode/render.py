@@ -76,7 +76,7 @@ def bg_filter(show, W: int, H: int) -> str:
     Wz, Hz = int(round(W * z / 2) * 2), int(round(H * z / 2) * 2)
     tx = min(1.0, max(0.0, (b.cx * z - 0.5) / (z - 1))) if z > 1 else 0.5
     ty = min(1.0, max(0.0, (b.cy * z - 0.5) / (z - 1))) if z > 1 else 0.5
-    return (f"scale={Wz}:{Hz}:force_original_aspect_ratio=increase:flags=lanczos,"
+    return (f"scale={Wz}:{Hz}:force_original_aspect_ratio=increase:flags=bicubic,"
             f"crop={W}:{H}:(iw-{W})*{tx:.4f}:(ih-{H})*{ty:.4f},setsar=1")
 
 
@@ -204,10 +204,10 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     if o.kind == "video":
         skip = max(0.0, -s)
         k = add_input(["-ss", f"{o.src_in + skip:.3f}", "-t", f"{vis1 - vis0 + 0.5:.3f}", "-i", src])
-        prep = f"[{k}:v]fps={F},scale={o.w}:{o.h}:flags=lanczos,setsar=1,format=rgba,setpts=PTS-STARTPTS+{vis0:.3f}/TB"
+        prep = f"[{k}:v]fps={F},scale={o.w}:{o.h}:flags=bicubic,setsar=1,format=rgba,setpts=PTS-STARTPTS+{vis0:.3f}/TB"
     else:
         k = add_input(["-loop", "1", "-framerate", str(F), "-t", f"{d:.3f}", "-i", src])
-        size = "" if src.endswith(".png") and o.kind in ("title",) else f"scale={o.w}:{o.h}:flags=lanczos,"
+        size = "" if o.id in gfx else f"scale={o.w}:{o.h}:flags=lanczos,"   # graphics stage pre-scales
         prep = f"[{k}:v]{size}format=rgba"
     if o.transition == "cut":
         fades = ""
@@ -216,17 +216,21 @@ def _overlay(o: Overlay, s: float, e: float, d: float, F: int, gfx: dict[str, st
     else:
         fades = _fades(s, e, d, 0.10 if o.transition == "glitch" else 0.3)
     glitch = ""
-    xexpr = str(o.x)
+    bx, by = o.x, o.y
+    if o.kind == "title":   # title PNGs are cropped to their text; the offset rides along in gfx
+        tx, ty = (int(v) for v in gfx.get(f"{o.id}.xy", "0,0").split(","))
+        bx, by = o.x + tx, o.y + ty
+    xexpr = str(bx)
     if o.transition == "glitch":
         win = f"between(t,{s:.3f},{s + D:.3f})+between(t,{e - D:.3f},{e:.3f})"
         glitch = f",rgbashift=rh=-18:bh=18:gv=6:edge=smear:enable='{win}'"
-        xexpr = f"{o.x}+({win})*28*sin(t*171)*sin(t*37)"
+        xexpr = f"{bx}+({win})*28*sin(t*171)*sin(t*37)"
         for a in (s, e - GLITCH_S):
             if 0 <= a < d and o.kind not in ("logo",):
                 flashes.append((a, a + GLITCH_S))
     graph.append(f"{prep}{fades}{glitch}[ov_{o.id}]")
     nxt = step()
-    pos = "0:0" if o.kind == "title" else f"x='{xexpr}':y={o.y}"
+    pos = f"x='{xexpr}':y={by}"
     graph.append(f"[{cur}][ov_{o.id}]overlay={pos}:eof_action=pass:enable='between(t,{vis0:.3f},{vis1:.3f})'[{nxt}]")
     return nxt
 
