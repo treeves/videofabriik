@@ -387,7 +387,7 @@ class Runner:
             raise JobError("no plan yet: run `vf job run <job> --until plan` first")
         plan = plan_mod.EditPlan.model_validate_json(plan_path.read_text())
         tr = Transcript.load(ep.work / "transcript.json")
-        key = _h("package", 2, plan_path.read_text(), (ep.work / "transcript.json").stat().st_size,
+        key = _h("package", 3, plan_path.read_text(), (ep.work / "transcript.json").stat().st_size,
                  ep.show.ai.model_dump(), ep.job.links, ep.job.notes, ep.job.episode, ep.job.date,
                  _files_key([ep.show.root / "examples.yaml"]))
         cache, key_file = ep.work / "metadata.json", ep.work / "metadata.key"

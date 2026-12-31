@@ -77,10 +77,13 @@ use only what the transcript, the host's notes and the provided links say.
 
 - titles: 3 options under 100 characters in the style of the past titles. Front-load the topic people
   search for; a playful hook or a "(from a mountain bike)"-style aside is on brand.
-- description: what the examples do: a lead paragraph or two about what's in the episode, each
-  provided link placed next to the topic it belongs to (with a few words of context), optionally a
-  short bullet list of topics. Do NOT include the chapter list; it is appended separately under
+- description: the house format from the examples: a short lead (one to three sentences) about the
+  episode, then the topics as a short "Discussing:" bullet list, each provided link on the bullet it
+  belongs to. Keep it about as long as the past descriptions (the request gives their typical
+  length; never more than double). Do NOT include the chapter list; it is appended separately under
   "In this video:".
+- Use the host's own words for products and ideas. Do not coin labels he did not use (for example,
+  don't call something "X 2.0" unless he did).
 - chapters: 4-10 on the OUTPUT clock. The first at 0 ("Intro" or the opening topic). Each at least 20
   seconds long. Titles under 50 characters, in the style of the past chapter lists.
 - tags: 8-15 search tags.
@@ -162,6 +165,15 @@ def examples(ep: Episode, n: int = 8) -> str:
         out.append(f"### {it.get('date', '')}: {it['title']}\n{it.get('description', '').strip()}"
                    + (f"\nIn this video:\n{ch}" if ch else ""))
     return "\n\n".join(out)
+
+
+def _typical_length(ep: Episode) -> int:
+    path = ep.show.root / "examples.yaml"
+    if not path.is_file():
+        return 600
+    lens = sorted(len(it.get("description") or "") for it in (yaml.safe_load(path.read_text()) or {}).get("episodes", [])
+                  if it.get("description"))
+    return lens[len(lens) // 2] if lens else 600
 
 
 def provider_for(ep: Episode):
@@ -249,6 +261,7 @@ def prep(ep: Episode, tr: Transcript, provider) -> Prep:
 def metadata(ep: Episode, tr: Transcript, plan: EditPlan, provider) -> Metadata:
     job, show = ep.job, ep.show
     text = (f"# Past episodes of {show.name} ({show.channel}), newest first\n\n{examples(ep)}\n\n"
+            f"Typical description length in the past episodes: {_typical_length(ep)} characters.\n\n"
             f"# This episode\nEpisode number: {job.episode}\nOn-screen title: {job.title or plan.screen_title}\n"
             f"Recorded: {job.date}\nHost notes: {job.notes or '(none)'}\nLinks to place in the description:\n"
             + ("\n".join(f"- {u}" for u in job.links) or "(none)")
