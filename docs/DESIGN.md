@@ -188,6 +188,24 @@ handoff**, not through MCP:
   - Rejected alternatives: MusicGen (weights CC-BY-NC), Tencent SongGeneration (non-commercial),
     Stable Audio Open (47 s cap, loops and effects, disputed commercial terms).
 
+### AI backends for the storyboard and shot list: Claude and Grok, chosen per project
+
+Layers 2–3 of the editing guide (shot descriptions, shot picking) go through one provider contract
+(`llm/base.py`), with an adapter per vendor using that vendor's own SDK: `llm/claude.py`
+(Anthropic, default `claude-opus-5-6`) and `llm/grok.py` (xAI, default `grok-4.7`). The eventual
+use is half personal, half business, so `brief.yaml` picks the backend per project (`ai.provider`).
+
+- **Same question, same shape:** both get identical prompts and schemas, so results are comparable,
+  and storyboards are cached per backend.
+- **Data handling:** `vf storyboard` sends 4–6 frames per clip (540p JPEGs) to the chosen provider.
+  Pick the provider whose terms fit the footage. Claude Opus 5.6 requires 30-day data retention on
+  the Anthropic account.
+- **Cost:** a project like test-project-1 (18 clips) is roughly 60–70k input tokens for the
+  storyboard plus ~10k for a shot list. On Claude Opus 5.6 that's well under a dollar; Grok's
+  pricing is on xAI's side.
+- **Credentials:** Claude reads an `ant auth login` profile or `ANTHROPIC_API_KEY`; Grok reads
+  `XAI_API_KEY`.
+
 ### Clip analysis: TransNetV2 + OpenCV + torchvision (+ embeddings later)
 
 - **Shot boundaries: [TransNetV2](https://pypi.org/project/transnetv2-pytorch/)** (neural, MIT,

@@ -108,17 +108,25 @@ brief.yaml ─────────────┐   (Tad's direction: messag
 1. **Brief (direction):** a short YAML file per project, `work/<project>/brief.yaml`. It holds the
    message in plain words plus the knobs: format, length in bars, pacing, hook, closer, and
    one-per-activity. Built now; see section 4.
-2. **Shot storyboard (understanding):** each candidate shot described in words: what's happening,
-   who, where, and the activity. Captions come from a vision-language model (Claude's vision API,
-   or a local VLM on megamule), combined with metadata we already have (time, GPS place, motion,
-   people, slow-mo). *Next step;* today the planner uses time and GPS clusters to stand in for
-   "activity".
-3. **Shot list (selection and ordering):** an LLM reads the brief and the storyboard and returns an
-   ordered list of shots with a role each (hook, highlight, hero, closer), optional on-screen text
-   (title, place labels), and a reason per pick. It never sets times. *Next step.*
-4. **Beat-grid DP (timing):** the deterministic planner places the shot list on the grid, picking
-   slot lengths from the pacing rules, the best in-point per slot and the framing. It can also run
-   without layers 2–3, using its own scores, which is how it works today.
+2. **Shot storyboard (understanding), `vf storyboard`:** each clip described in words by the
+   project's AI backend from 4–6 timestamped frames plus metadata (capture time, GPS, slow-mo,
+   measured motion, people, shake). It returns a caption, activity, place, 1–5 ratings (action,
+   appeal, hook potential), highlight moments with times, and issues. Cached per provider/model.
+3. **Shot list (selection and ordering), `vf shotlist`:** the backend reads the brief, the fixed
+   slot grid and the storyboard, and returns a clip, role (hook, highlight, hero, closer), start
+   hint, optional on-screen text and a reason for every slot. The rules it gets are this guide's
+   (`SHOTLIST_SYSTEM` in `llm/base.py`). It never sets times.
+4. **Beat-grid DP (timing), `vf plan`:** lays out the slot grid from the pacing rules. It follows
+   `shotlist.json` when the song and grid match, choosing each pick's exact in-point near its start
+   hint and the framing. Picks that can't fit fall back to the planner's own choice, with a note.
+   Without a shot list it uses its own scores and the time/GPS activity clusters.
+
+**Backends are per project.** Layers 2–3 run through one contract (`llm/base.py`: shared prompts
+and Pydantic schemas). Two adapters fill it, each using its vendor's own SDK: **Claude**
+(`claude-opus-5-6`, Anthropic SDK) and **Grok** (`grok-4.7`, xAI SDK). `brief.yaml` picks one
+(`ai.provider`), with Grok for personal projects and Claude for business ones by choice, and
+`--provider` overrides it. Storyboards are cached per backend, so the same footage can be compared
+across them.
 
 This keeps each part doing what it's good at. The language layer makes the "what does this montage
 say" decisions, which pixel statistics can't. The DP guarantees every cut lands on the music. Tad
@@ -140,10 +148,12 @@ pacing:
 hook: best               # best = open on the strongest shot (cold open); first = strict chronology
 closer: calm             # calm = prefer a resolving final shot
 moment_gap_minutes: 3    # clips further apart in time (or >150 m) count as different activities
+ai:
+  provider: grok         # grok (xAI) | claude (Anthropic): who writes the storyboard and shot list
+  # model: grok-4.7      # optional override
 ```
 
-`intent` isn't machine-read yet. It's the instruction the shot-list LLM will get in layer 3, and
-writing it down now keeps the direction with the project.
+`intent` is what the shot-list backend reads as the director's instruction in layer 3.
 
 ## Sources
 

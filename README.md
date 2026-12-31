@@ -29,10 +29,23 @@ uv run vf study-reference edit.mp4 [--audio a]  # how an existing edit's cuts si
 uv run vf ingest work/<project>                 # catalog work/<project>/clips + 540p all-intra proxies
 uv run vf analyze-clips work/<project>          # per-clip quality/motion/people curves + review/clips.jpg
 uv run vf gen-music work/<project>/music --style electroswing --seeds 1,2,3   # AI soundtrack (see below)
+uv run vf storyboard work/<project>             # AI describes each clip (Claude or Grok, per brief.yaml)
+uv run vf shotlist work/<project> song.wav      # AI picks a clip per slot -> work/<project>/shotlist.json
 uv run vf plan work/<project> song.wav --bars 16  # auto-cut onto the beat grid -> work/<project>/timeline.json
 uv run vf render work/<project>                  # -> work/<project>/renders/short_<time>.mp4 (1080x1920)
 uv run vf export work/<project>                  # -> exports/*.xml (Premiere, with framing) + *.otio (beat markers)
 ```
+
+### AI backends (storyboard and shot list)
+
+Each project's `brief.yaml` picks `ai.provider: claude` or `grok`. Credentials:
+
+```bash
+ant auth login        # Claude; or set ANTHROPIC_API_KEY. ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+export XAI_API_KEY=…  # Grok; create a key at https://console.x.ai
+```
+
+Without a storyboard or shot list, `vf plan` still works on its own scores.
 
 ### Generated soundtracks (optional)
 
