@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from pathlib import Path
 
 from .base import CAPTION_SYSTEM, SHOTLIST_SYSTEM, LLMError, ShotDescription, ShotList
 
@@ -39,7 +38,6 @@ class CursorProvider:
         self.api_key = os.environ["CURSOR_API_KEY"]
         self.model = model or self.default_model
         self.effort = effort
-        self._cwd = Path(tempfile.mkdtemp(prefix="vf-cursor-"))
 
     def _parse(self, system_text: str, text: str, schema: type, images: list[bytes] | None = None):
         from cursor_sdk import (
@@ -64,11 +62,12 @@ class CursorProvider:
         last_error: Exception | None = None
         for _attempt in range(2):
             try:
-                with Agent.create(
+                # an empty scratch folder per call: the agent has no tools, but it still wants a cwd
+                with tempfile.TemporaryDirectory(prefix="vf-cursor-") as cwd, Agent.create(
                     AgentOptions(
                         api_key=self.api_key,
                         model=self.model,
-                        local=LocalAgentOptions(cwd=self._cwd),
+                        local=LocalAgentOptions(cwd=cwd),
                         tools=[],
                     )
                 ) as agent:

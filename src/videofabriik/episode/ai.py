@@ -1,7 +1,10 @@
 """AI steps for an episode, through the provider layer (Grok by default for shows, Claude also works):
 
-  prep      before the edit: the on-screen episode title when job.yaml has none, and a time for each
-            cut-in that has no `at:` (from the transcript, the grab itself and its `about:` note)
+  proofread after transcription (opt-in, `ai.proofread`): misheard names and terms fixed in place,
+            word timings kept
+  prep      before the edit: the on-screen episode title when job.yaml has none, and for each cut-in
+            without `at:` the sentence it belongs to (or the stretch of talk it illustrates). The
+            plan then finds it a clear spot; the model never does timing geometry.
   metadata  after the edit: YouTube title options, description with an "In this video:" chapter
             list, tags and thumbnail words, written in the show's voice from past episodes
 
@@ -12,23 +15,42 @@ job still finishes: unplaced cut-ins try a text match of `about:`, metadata fall
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
+import re
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from PIL import Image
 from pydantic import BaseModel, Field
 
 from .discover import IMAGE_EXT
-from .plan import EditPlan
+from .plan import EditPlan, Placed, busy_windows, insert_index
 from .spec import Episode
-from .transcribe import Transcript, mmss
+from .transcribe import Transcript, WordPatch, mmss, sentences
 
 
 class Placement(BaseModel):
-    index: int = Field(description="the cut-in's index from the list")
-    at: float = Field(description="master-clock seconds where the cut-in should appear")
+    index: int = Field(description="the cut-in's number from the list")
+    mode: Literal["moment", "topic_span"] = Field(
+        description="moment: the speaker says or points at what it shows; topic_span: it illustrates a "
+                    "stretch of talk with no single spoken cue")
+    sentence_id: int = Field(description="moment: the sentence (S12 -> 12) where the speaker starts on what it "
+                                         "shows; topic_span: the first sentence of that stretch")
+    end_sentence_id: int | None = Field(description="topic_span: the last sentence of that stretch; moment: null")
     reason: str
+
+
+class Fix(BaseModel):
+    sentence_id: int = Field(description="the sentence (S12 -> 12) the words are in")
+    old: str = Field(description="the wrong words exactly as transcribed, one to six words")
+    new: str = Field(description="what was actually said")
+
+
+class Proofread(BaseModel):
+    fixes: list[Fix]
 
 
 class Prep(BaseModel):
@@ -50,41 +72,57 @@ class Metadata(BaseModel):
     thumbnail_text: str = Field(description="2-5 punchy words for the thumbnail")
 
 
-PREP_SYSTEM = """You prepare a talking-head episode recorded on a mountain-bike ride for its edit.
-You get the transcript as one line per sentence, each starting with its time in seconds on the master
-clock, and possibly a list of cut-ins (screen grabs, photos, screen recordings) with file names, notes
-and the images themselves.
+PREP_SYSTEM = """You prepare one episode of a talking-head video show for its edit.
+You get the transcript as numbered sentences ([S12 04:31-04:36] ...) with their times in the finished
+video, what is already on screen, and possibly a list of cut-ins (screen grabs, photos, screen
+recordings) with file names, notes and the images themselves.
 
 screen_title: only when the request asks for one. It is the line under the show name on the title
 card, e.g. "Global Developer Collective" or "Managed CDN / Redirects / AEM 6.6": the episode's two to
 four main topics in the order discussed, joined by " / ", named the way the speaker names them,
-under 60 characters, no episode number. Otherwise null.
+under 60 characters, no episode number. When they do not fit, name fewer topics or use the short
+form the speaker uses; never clip a name to its last word. Otherwise null.
 
-placements: for each listed cut-in, the time of the sentence where the speaker starts talking about
-what it shows (the bracketed time at the start of that line), so it appears as the topic comes up.
-- Never place one inside the "keep clear" windows: the title card and things already on screen.
-- Keep cut-ins at least 8 seconds apart unless they show the same moment.
+placements: one per listed cut-in, by sentence number. The edit turns your pick into screen time and
+moves the cut-in off anything already on screen (lines marked BUSY), so choose by content, not by
+what looks free.
+- mode "moment" when the speaker says or clearly refers to what the cut-in shows: sentence_id is the
+  sentence where that starts, so it appears as the topic comes up. end_sentence_id is null.
+- mode "topic_span" when it illustrates a stretch of talk with no single spoken cue (a screenshot of a
+  feature discussed for a minute or two): sentence_id and end_sentence_id are the first and last
+  sentences of the whole discussion of that topic, from where it starts, even when another cut-in
+  sits inside it. The edit puts it early in that stretch, after the cut-in listed before it.
 - They are listed in the order the host expects them to appear. When the transcript does not settle
-  where one goes, keep that order: put it after the previous cut-in's topic and before the next one's.
-- If nothing matches, place it where it fits the topic best and say so in the reason.
+  where one goes, keep that order: after the previous cut-in's topic and before the next one's.
+- No words in the transcript match what it shows: that is a topic_span over the discussion it
+  belongs to, never a moment.
+- Say in the reason which words or topic you matched, or that nothing matched.
 Return an empty list when there are no cut-ins."""
 
-META_SYSTEM = """You write the YouTube packaging for one episode of a video podcast recorded on a
-mountain-bike ride. Write in the host's own voice, learned from the past episodes below: first person,
+PROOF_SYSTEM = """You proofread a speech-to-text transcript of one episode of a talking-head video show,
+before it becomes captions. Fix only words the recognizer clearly misheard: names of people, products,
+companies, events and technical terms (check the glossary, people and links), and homophones that
+make no sense where they are ("an experienced workspace" for the product "Experience Workspace").
+- Never rephrase, fix grammar, drop filler words or change what the speaker meant.
+- old: the wrong words copied exactly from that sentence (one to six words); new: what was said.
+- When unsure, leave it. Return an empty list when nothing needs fixing."""
+
+META_SYSTEM = """You write the YouTube packaging for one episode of a video show. Write in the
+host's own voice, learned from the past episodes below and the show notes: first person,
 energetic, specific, generous with exclamation marks when the host is, plain words, no marketing
 filler, no hashtags, no emoji unless the examples use them. Never invent facts, names, dates or links;
 use only what the transcript, the host's notes and the provided links say.
 
 - titles: 3 options under 100 characters in the style of the past titles. Front-load the topic people
-  search for; a playful hook or a "(from a mountain bike)"-style aside is on brand.
-- description: the house format from the examples: a short lead (one to three sentences) about the
-  episode, then the topics as a short "Discussing:" bullet list, each provided link on the bullet it
-  belongs to. Keep it about as long as the past descriptions (the request gives their typical
-  length; never more than double). Do NOT include the chapter list; it is appended separately under
-  "In this video:".
-- Use the host's own words for products and ideas; do not coin labels he did not use.
+  search for.
+- description: the house format the past descriptions and the show notes follow (lead, topic list,
+  where the links go). Keep it about as long as the past descriptions (the request gives their
+  typical length; never more than double). Do NOT include the chapter list; it is appended
+  separately under "In this video:".
+- Use the host's own words for products and ideas; do not coin labels the host did not use.
 - chapters: 4-10 on the OUTPUT clock. The first at 0 ("Intro" or the opening topic). Each at least 20
-  seconds long. Titles under 50 characters, in the style of the past chapter lists.
+  seconds long. Titles under 50 characters, in the style of the past chapter lists. A section card
+  on screen marks a new topic: start a chapter at its time when it does.
 - tags: 8-15 search tags.
 - thumbnail_text: 2-5 words in capitals' spirit (the renderer upper-cases them)."""
 
@@ -92,31 +130,19 @@ use only what the transcript, the host's notes and the provided links say.
 # ------------------------------------------------------------------ helpers
 
 
-def sentences(words: list, max_words: int = 28, gap: float = 1.2) -> list[tuple[float, str]]:
-    """Word-timed sentences: (start, text). Whisper's segments run ~30 s, too coarse to place a grab."""
-    out, cur = [], []
-    for w in words:
-        if cur and (w.start - cur[-1].end > gap or len(cur) >= max_words):
-            out.append((cur[0].start, " ".join(x.text for x in cur)))
-            cur = []
-        cur.append(w)
-        if w.text.endswith((".", "?", "!")):
-            out.append((cur[0].start, " ".join(x.text for x in cur)))
-            cur = []
-    if cur:
-        out.append((cur[0].start, " ".join(x.text for x in cur)))
-    return out
+def with_style(system: str, ep: Episode) -> str:
+    """A generic system prompt plus what show.yaml says about this show (`ai.style`)."""
+    style = ep.show.ai.style.strip()
+    return f"{system}\n\nAbout this show:\n{style}" if style else system
 
 
-def _transcript_text(tr: Transcript, plan: EditPlan | None = None, words: list | None = None) -> str:
+def _transcript_text(tr: Transcript, plan: EditPlan) -> str:
+    """One sentence per line on the OUTPUT clock, for the packaging call."""
     lines = []
-    for t, text in sentences(words if words is not None else tr.words):
-        if plan is None:
-            lines.append(f"[{t:.1f}] {text}")
-        else:
-            o = plan.m2o(t)
-            if o is not None:
-                lines.append(f"[{mmss(o)} = {o:.0f}s] {text}")
+    for s in sentences(tr.words):
+        o = plan.m2o(s.start)
+        if o is not None:
+            lines.append(f"[{mmss(o)} = {o:.0f}s] {s.text}")
     return "\n".join(lines)
 
 
@@ -146,33 +172,65 @@ def _video_still(path: Path, at: float = 2.0) -> bytes | None:
         return None
 
 
-def examples(ep: Episode, n: int = 8) -> str:
-    """Past episodes from shows/<show>/examples.yaml, newest first, as prompt text."""
+_CHAPTER_HEAD = re.compile(r"^\s*(in this video|chapters|timestamps)\s*:?\s*$", re.IGNORECASE)
+_CHAPTER_LINE = re.compile(r"^\s*\(?\d{1,2}:\d{2}(:\d{2})?\)?\s*[-–—:]?\s+\S")
+
+
+def _past_episodes(ep: Episode, n: int | None = None) -> list[dict]:
+    """Past episodes from shows/<show>/examples.yaml, newest first, published before this one was recorded:
+    re-running an old episode must not hand the model its own published description (or its length)."""
     path = ep.show.root / "examples.yaml"
     if not path.is_file():
-        return "(no past episodes on file)"
-    items = (yaml.safe_load(path.read_text()) or {}).get("episodes", [])
-    # only episodes published before this one was recorded: re-running an old episode must not hand the
-    # model its own published description
+        return []
+    items = (yaml.safe_load(path.read_text()) or {}).get("episodes", []) or []
     cutoff = (ep.job.date or "").replace("-", "")
     if cutoff:
-        items = [it for it in items if (it.get("date") or "") < cutoff]
-    items = items[:n]
+        items = [it for it in items if str(it.get("date") or "") < cutoff]
+    return items[:n] if n else items
+
+
+def description_body(text: str, footer: str = "", chapters: bool = False) -> str:
+    """A published description without the show's footer and (unless `chapters`) its chapter lines:
+    the part the model writes."""
+    text = (text or "").strip()
+    if footer.strip() and footer.strip() in text:
+        text = text.replace(footer.strip(), "")
+    lines = text.splitlines()
+    if not chapters:
+        lines = [ln for ln in lines if not (_CHAPTER_HEAD.match(ln) or _CHAPTER_LINE.match(ln))]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def examples(ep: Episode, n: int = 8) -> str:
+    """Past episodes as prompt text: title, description, then the chapter list YouTube parsed (the
+    description's own copy of it left out, so it is not there twice)."""
     out = []
-    for it in items:
+    for it in _past_episodes(ep, n):
         ch = "\n".join(f"{mmss(c['at'])} {c['title']}" for c in it.get("chapters", []))
-        out.append(f"### {it.get('date', '')}: {it['title']}\n{it.get('description', '').strip()}"
-                   + (f"\nIn this video:\n{ch}" if ch else ""))
-    return "\n\n".join(out)
+        body = description_body(it.get("description", ""), ep.show.description_footer, chapters=not ch)
+        out.append(f"### {it.get('date', '')}: {it['title']}\n{body}" + (f"\nIn this video:\n{ch}" if ch else ""))
+    return "\n\n".join(out) or "(no past episodes on file)"
 
 
 def _typical_length(ep: Episode) -> int:
-    path = ep.show.root / "examples.yaml"
-    if not path.is_file():
-        return 600
-    lens = sorted(len(it.get("description") or "") for it in (yaml.safe_load(path.read_text()) or {}).get("episodes", [])
-                  if it.get("description"))
+    """Median length of past description bodies (chapters and footer left out, later episodes excluded)."""
+    lens = sorted(len(b) for b in (description_body(it.get("description", ""), ep.show.description_footer)
+                                   for it in _past_episodes(ep)) if b)
     return lens[len(lens) // 2] if lens else 600
+
+
+def ai_ready(ep: Episode) -> bool:
+    """A provider is set and its credentials are present (without starting it). In stage keys, so a
+    job that ran without a key redoes its AI steps once the key is there."""
+    cfg = ep.show.ai
+    if not cfg.provider:
+        return False
+    import importlib
+
+    try:
+        return bool(importlib.import_module(f"videofabriik.llm.{cfg.provider}").has_credentials())
+    except (ImportError, AttributeError):
+        return False
 
 
 def provider_for(ep: Episode):
@@ -195,78 +253,158 @@ def needs_prep(ep: Episode) -> tuple[bool, list[int]]:
     return (not ep.job.title.strip()), unplaced
 
 
-def _body_and_keep_clear(ep: Episode, tr: Transcript) -> tuple[list, list[str]]:
-    """The words the episode keeps (slate chatter dropped), and windows already taken on screen."""
-    from .anchors import AnchorError, resolve
-    from .plan import slate_bounds
-
-    words = tr.words
-    i0, i1 = slate_bounds(words)
-    body = words[i0 : i1 + 1]
-    keep = []
-    if body and ep.show.title_card:
-        tc = ep.show.title_card
-        t = body[0].start - ep.job.trim.head + tc.start
-        keep.append(f"[{t:.1f} - {t + tc.duration + 1.0:.1f}] the title card")
-    prev = body[0].start if body else 0.0
-    for i, ins in enumerate(ep.job.inserts):
-        try:
-            m = resolve(ins.at, words, after=prev)
-        except AnchorError:
-            continue
-        if m is None:
-            continue
-        label = " / ".join(ins.card.lines) if ins.card else (ins.about or ins.file or f"cut-in {i}")
-        keep.append(f"[{m:.1f} - {m + ins.duration:.1f}] already placed: {label}")
-        prev = m
-    return body, keep
+def insert_key(ep: Episode, i: int) -> str:
+    """What the AI's pick for inserts[i] depends on: the grab itself and what you said about it. Not its
+    place in the list, size or duration, so reordering, resizing or pinning others keeps it."""
+    ins = ep.job.inserts[i]
+    st = None
+    if ins.file:
+        f = ep.resolve(ins.file)
+        st = [f.stat().st_size, int(f.stat().st_mtime)] if f.is_file() else None
+    raw = json.dumps([ins.file, st, ins.about, ins.card.model_dump() if ins.card else None, ins.src_in],
+                     sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
-def prep(ep: Episode, tr: Transcript, provider) -> Prep:
-    want_title, todo = needs_prep(ep)
+def _label(ins) -> str:
+    return ins.file or " / ".join(ins.card.lines if ins.card else [])
+
+
+def kept_sentences(tr: Transcript, base: EditPlan) -> list:
+    """Sentences of the words the edit keeps, numbered from 0, with their output-clock times."""
+    words = [w for w in tr.words if base.m2o(w.start) is not None]
+    out = []
+    for s in sentences(words):
+        out.append((s, base.m2o_snap(s.start), base.m2o_snap(s.end)))
+    return out
+
+
+def prep(ep: Episode, tr: Transcript, provider, base: EditPlan, todo: list[int] | None = None,
+         want_title: bool | None = None, earlier: dict[int, dict] | None = None,
+         log=None) -> tuple[str | None, dict[int, dict]]:
+    """Ask the model for the on-screen title and where each cut-in in `todo` belongs.
+
+    `base` is the timeline without those cut-ins (plan.build_base), so the model sees the real screen
+    times and what is already on screen. `earlier` holds picks kept from a previous run, shown as on
+    screen. Returns (screen_title or None, {index: {mode, m0, m1, sentence, end_sentence, reason}})
+    with master-clock times, which stay valid when pace, trim or the intro change."""
+    log = log or (lambda m: None)
+    w_title, unplaced = needs_prep(ep)
+    want_title = w_title if want_title is None else want_title
+    todo = unplaced if todo is None else todo
     images, listing = [], []
     for i in todo:
         ins = ep.job.inserts[i]
-        label = ins.file or " / ".join(ins.card.lines if ins.card else [])
-        line = f"{i}: {label}" + (f" — {ins.about}" if ins.about else "")
+        line = f"{i}: {_label(ins)}" + (f" — {ins.about}" if ins.about else "")
         if ins.file:
-            p = ep.resolve(ins.file)
-            jpeg = _thumb(p) if p.suffix.lower() in IMAGE_EXT else _video_still(p, ins.src_in + 2)
+            f = ep.resolve(ins.file)
+            jpeg = _thumb(f) if f.suffix.lower() in IMAGE_EXT else _video_still(f, ins.src_in + 2)
             if jpeg:
                 images.append(jpeg)
                 line += f" (image {len(images)})"
         listing.append(line)
-    body, keep_clear = _body_and_keep_clear(ep, tr)
+    busy = list(busy_windows(base))
+    for i, e in (earlier or {}).items():
+        t = base.m2o_snap(e["m0"])
+        busy.append((t, t + ep.job.inserts[i].duration, f"cut-in {i} (placed earlier): {_label(ep.job.inserts[i])}"))
+    busy.sort()
+    sents = kept_sentences(tr, base)
+    lines = []
+    for s, o0, o1 in sents:
+        hit = next((lab for b0, b1, lab in busy if o0 < b1 and b0 < o1), None)
+        lines.append(f"[S{s.id} {mmss(o0)}-{mmss(o1)}{' BUSY: ' + hit if hit else ''}] {s.text}")
     text = (f"Show: {ep.show.name}\nEpisode: {ep.job.episode}\nHost notes: {ep.job.notes or '(none)'}\n\n"
             f"screen_title wanted: {'yes' if want_title else 'no (return null)'}\n\n"
-            + ("Cut-ins, in the order expected (images above, in order):\n" + "\n".join(listing)
+            + ("Cut-ins to place, in the order expected (images attached, in order):\n" + "\n".join(listing)
                if listing else "Cut-ins: none")
-            + ("\n\nKeep clear (master-clock seconds):\n" + "\n".join(keep_clear) if keep_clear else "")
-            + "\n\nTranscript, one sentence per line (master-clock seconds):\n" + _transcript_text(tr, words=body))
+            + "\n\nAlready on screen (times in the finished video):\n"
+            + ("\n".join(f"{mmss(b0)}-{mmss(b1)} {lab}" for b0, b1, lab in busy) or "(nothing)")
+            + f"\n\nTranscript, one sentence per line (the intro runs to {mmss(base.body_start)}):\n"
+            + "\n".join(lines))
+    system = with_style(PREP_SYSTEM, ep)
     try:
-        res: Prep = provider.structured(PREP_SYSTEM, text, Prep, images=images, effort="medium")
-    except Exception:
+        res: Prep = provider.structured(system, text, Prep, images=images, effort="medium")
+    except Exception as e:  # providers share no error base: retry once without the pictures
         if not images:
             raise
-        res = provider.structured(PREP_SYSTEM, text, Prep, images=None, effort="medium")
-    valid = set(todo)
-    res.placements = [p.model_copy(update={"at": max(0.0, min(p.at, tr.duration))})
-                      for p in res.placements if p.index in valid]
-    if not want_title:
-        res.screen_title = None
-    return res
+        log(f"   {provider.name} failed with the grabs attached ({e}); asking again without images")
+        res = provider.structured(system, text, Prep, images=None, effort="medium")
+    by_id = {s.id: s for s, _, _ in sents}
+    out: dict[int, dict] = {}
+    for pl in res.placements:
+        if pl.index not in todo or pl.index in out:
+            continue
+        s0 = by_id.get(pl.sentence_id)
+        if s0 is None:
+            log(f"   {provider.name} put cut-in {pl.index} at S{pl.sentence_id}, which is not a sentence; ignored")
+            continue
+        s1 = by_id.get(pl.end_sentence_id) if pl.mode == "topic_span" and pl.end_sentence_id is not None else None
+        if s1 is not None and s1.id < s0.id:
+            s0, s1 = s1, s0
+        mode = "topic_span" if s1 is not None and s1.id > s0.id else "moment"
+        out[pl.index] = {"mode": mode, "m0": s0.start, "m1": s1.end if mode == "topic_span" else None,
+                         "sentence": s0.id, "end_sentence": s1.id if mode == "topic_span" else None,
+                         "reason": pl.reason}
+    title = (res.screen_title or "").strip() or None if want_title else None
+    return title, out
+
+
+def to_placed(entries: dict) -> dict[int, Placed]:
+    """placed.json's placements -> what plan.finalize takes (old files stored a bare master time)."""
+    out = {}
+    for k, v in (entries or {}).items():
+        out[int(k)] = Placed(m0=float(v)) if isinstance(v, (int, float)) else Placed(
+            mode=v.get("mode", "moment"), m0=v["m0"], m1=v.get("m1"))
+    return out
+
+
+def proofread(ep: Episode, tr: Transcript, provider) -> tuple[list[WordPatch], list[str]]:
+    """Ask the model for misheard words. Returns word patches (by index into tr.words) and the fixes it
+    gave that did not match the transcript, for the log."""
+    words = tr.words
+    sents = sentences(words)
+    people = [p.name for p in ep.show.people.values()]
+    text = (f"Show: {ep.show.name}\nGlossary: {', '.join(ep.show.glossary) or '(none)'}\n"
+            f"People: {', '.join(people) or '(none)'}\nHost notes: {ep.job.notes or '(none)'}\n"
+            f"Links: {', '.join(ep.job.links) or '(none)'}\n\nTranscript, one sentence per line:\n"
+            + "\n".join(f"[S{s.id}] {s.text}" for s in sents))
+    res: Proofread = provider.structured(with_style(PROOF_SYSTEM, ep), text, Proofread, effort="medium")
+    from .transcribe import _norm
+
+    patches, missed = [], []
+    for fx in res.fixes:
+        if not (0 <= fx.sentence_id < len(sents)) or not fx.old.strip() or fx.old.strip() == fx.new.strip():
+            missed.append(f"S{fx.sentence_id}: {fx.old!r} -> {fx.new!r}")
+            continue
+        s = sents[fx.sentence_id]
+        want = [t for t in (_norm(x) for x in fx.old.split()) if t]
+        toks = [_norm(words[k].text) for k in range(s.w0, s.w1 + 1)]
+        at = next((k for k in range(len(toks) - len(want) + 1) if toks[k : k + len(want)] == want), None)
+        if not want or at is None:
+            missed.append(f"S{fx.sentence_id}: {fx.old!r} -> {fx.new!r} (not in that sentence)")
+            continue
+        patches.append(WordPatch(w0=s.w0 + at, w1=s.w0 + at + len(want) - 1, old=fx.old, new=fx.new))
+    return patches, missed
 
 
 def metadata(ep: Episode, tr: Transcript, plan: EditPlan, provider) -> Metadata:
     job, show = ep.job, ep.show
+    marks = []
+    for o in sorted(plan.overlays, key=lambda o: o.out0):
+        if o.id.startswith("card") and o.kind in ("title", "card"):
+            marks.append(f"{mmss(o.out0)} section card: {' / '.join(o.lines) or o.label}")
+        elif insert_index(o.id) is not None:
+            marks.append(f"{mmss(o.out0)} cut-in: {o.label}")
     text = (f"# Past episodes of {show.name} ({show.channel}), newest first\n\n{examples(ep)}\n\n"
             f"Typical description length in the past episodes: {_typical_length(ep)} characters.\n\n"
             f"# This episode\nEpisode number: {job.episode}\nOn-screen title: {job.title or plan.screen_title}\n"
             f"Recorded: {job.date}\nHost notes: {job.notes or '(none)'}\nLinks to place in the description:\n"
             + ("\n".join(f"- {u}" for u in job.links) or "(none)")
             + f"\n\nVideo length {mmss(plan.duration)} ({plan.duration:.0f}s); the intro runs to "
-              f"{plan.body_start:.0f}s.\n\n# Transcript (OUTPUT-clock times)\n" + _transcript_text(tr, plan))
-    meta: Metadata = provider.structured(META_SYSTEM, text, Metadata, effort="medium")
+              f"{plan.body_start:.0f}s.\n\n"
+            + ("# On screen (OUTPUT clock)\n" + "\n".join(marks) + "\n\n" if marks else "")
+            + "# Transcript (OUTPUT-clock times)\n" + _transcript_text(tr, plan))
+    meta: Metadata = provider.structured(with_style(META_SYSTEM, ep), text, Metadata, effort="medium")
     # YouTube only shows chapters that start at 0:00 and run >= 10 s each
     chs = sorted((c for c in meta.chapters if 0 <= c.at < plan.duration - 10), key=lambda c: c.at)
     if chs and chs[0].at > 0:

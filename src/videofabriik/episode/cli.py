@@ -79,6 +79,38 @@ def job_run(
     r.run(until=until, force=[s for s in force.split(",") if s])
 
 
+@job_app.command("place")
+def job_place(
+    job: str,
+    pin: Annotated[bool, typer.Option(help="write the AI's picks into job.yaml as fixed `at:` times")] = False,
+    dry_run: Annotated[bool, typer.Option(help="with --pin: show what would change, write nothing")] = False,
+    force: Annotated[bool, typer.Option(help="ask the AI again about every cut-in, ignoring earlier picks")] = False,
+    threads: Threads = 0,
+) -> None:
+    """Run through the plan and show where every cut-in landed and why; --pin accepts them."""
+    from rich.table import Table
+
+    r = _runner(job, 0, threads, 0)
+    r.run(until="plan", force=["place"] if force else None)
+    t = Table("#", "cut-in", "on screen", "master", "placed by", "why")
+    for row in r.placements():
+        on = (f"{row['out0'] // 60:.0f}:{row['out0'] % 60:04.1f}-{row['out1'] // 60:.0f}:{row['out1'] % 60:04.1f}"
+              if row["out0"] is not None else "[red]not placed[/]")
+        master = f"{row['master'] // 60:.0f}:{row['master'] % 60:04.1f}" if row["master"] is not None else ""
+        by = row["source"] + (f" ({row['mode'].replace('_', ' ')})" if row["mode"] else "")
+        t.add_row(str(row["index"]), row["label"][:40], on, master, by, row["reason"][:70])
+    console.print(t)
+    if pin or dry_run:
+        changes = r.pin(dry_run=dry_run)
+        verb = "would write" if dry_run else "wrote"
+        for ch in changes:
+            console.print(f"  {verb} {ch}")
+        if not changes:
+            console.print("  nothing to pin: every cut-in already has `at:`")
+        elif not dry_run:
+            console.print(f"[green]pinned:[/] {r.ep.dir / 'job.yaml'} (previous version: job.yaml.bak)")
+
+
 @job_app.command("package")
 def job_package(job: str, force: bool = False) -> None:
     """Write out/youtube.md (titles, description, chapters, tags) from the plan: no render needed.

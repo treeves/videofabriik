@@ -124,21 +124,36 @@ def test_slate_chatter_is_trimmed():
 
 
 class FakeGrok:
-    """Answers like Grok would, without a key: records what it was asked."""
+    """Answers like Grok would, without a key: records what it was asked. Places every listed cut-in at
+    `sentence` (default: the last sentence it was shown), plus one bogus index it should drop."""
 
     name, model = "grok", "grok-4.7"
 
-    def __init__(self):
+    def __init__(self, sentence: int | None = None, mode: str = "moment", end: int | None = None,
+                 fixes: list | None = None):
         self.calls = []
+        self.sentence, self.mode, self.end, self.fixes = sentence, mode, end, fixes or []
+
+    def prep_calls(self) -> int:
+        return sum(c["schema"] == "Prep" for c in self.calls)
 
     def structured(self, system, text, schema, images=None, effort="medium"):
+        import re
+
         from videofabriik.episode import ai
 
-        self.calls.append({"schema": schema.__name__, "text": text, "images": len(images or [])})
+        self.calls.append({"schema": schema.__name__, "text": text, "images": len(images or []), "system": system})
         if schema is ai.Prep:
+            ids = [int(x) for x in re.findall(r"^\[S(\d+) ", text, re.MULTILINE)]
+            listed = [int(x) for x in re.findall(r"^(\d+): ", text, re.MULTILINE)]
+            sid = self.sentence if self.sentence is not None else ids[-1]
             return ai.Prep(screen_title="Experience Workspace / adaptTo()",
-                           placements=[ai.Placement(index=0, at=12.0, reason="mentions the bridge"),
-                                       ai.Placement(index=7, at=1.0, reason="not a real cut-in")])
+                           placements=[*(ai.Placement(index=i, mode=self.mode, sentence_id=sid, end_sentence_id=self.end,
+                                                      reason="mentions the bridge") for i in listed),
+                                       ai.Placement(index=7, mode="moment", sentence_id=0, end_sentence_id=None,
+                                                    reason="not a real cut-in")])
+        if schema is ai.Proofread:
+            return ai.Proofread(fixes=self.fixes)
         if schema is ai.Metadata:
             return ai.Metadata(titles=["A", "B", "C"], description="Lead paragraph.",
                                chapters=[ai.Chapter(at=4, title="Hello"), ai.Chapter(at=8, title="Too close"),
@@ -173,10 +188,30 @@ def test_prep_titles_and_places_with_images(tmp_path, monkeypatch):
     tr = Transcript(source="x", model="m", language="en", duration=30, segments=[
         Segment(start=1, end=3, text="hello there", words=_words("hello there", 1.0))])
     llm = FakeGrok()
-    res = ai.prep(ep, tr, llm)
-    assert res.screen_title == "Experience Workspace / adaptTo()"
-    assert [p.index for p in res.placements] == [0]          # index 7 is not an unplaced cut-in: dropped
+    base = plan_mod.EditPlan(width=640, height=360, fps=30, pieces=[plan_mod.Piece(m0=0, m1=30, out0=2)], duration=32)
+    title, got = ai.prep(ep, tr, llm, base)
+    assert title == "Experience Workspace / adaptTo()"
+    assert list(got) == [0]                                  # index 7 is not an unplaced cut-in: dropped
+    assert got[0]["mode"] == "moment" and got[0]["m0"] == pytest.approx(1.0) and got[0]["sentence"] == 0
     assert llm.calls[0]["images"] == 1 and "screen_title wanted: yes" in llm.calls[0]["text"]
+    assert "[S0 00:03-00:03] hello there" in llm.calls[0]["text"]       # output clock: the piece starts at 2 s
+
+
+def test_prep_topic_span_keeps_the_stretch_in_order(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "inserts": [{"file": "grabs/bridge.jpg", "about": "a panel"}]})
+    words = _words("One thing. Two things. Three things. Four.", 1.0)
+    tr = Transcript(source="x", model="m", language="en", duration=30,
+                    segments=[Segment(start=1, end=6, text="", words=words)])
+    base = plan_mod.EditPlan(width=640, height=360, fps=30, pieces=[plan_mod.Piece(m0=0, m1=30, out0=0)], duration=30)
+    _, got = ai.prep(ep, tr, FakeGrok(sentence=3, mode="topic_span", end=1), base)   # given backwards
+    assert got[0]["mode"] == "topic_span" and (got[0]["sentence"], got[0]["end_sentence"]) == (1, 3)
+    assert got[0]["m0"] == pytest.approx(words[2].start) and got[0]["m1"] == pytest.approx(words[-1].end)
+    _, got = ai.prep(ep, tr, FakeGrok(sentence=2, mode="topic_span", end=None), base)
+    assert got[0]["mode"] == "moment"                        # a span with no end is a moment
+    placed = ai.to_placed({"0": got[0], "1": 12.5})          # old placed.json stored bare seconds
+    assert placed[0].mode == "moment" and placed[1].m0 == 12.5
 
 
 def test_examples_exclude_episodes_after_the_recording(tmp_path, monkeypatch):
@@ -191,6 +226,33 @@ def test_examples_exclude_episodes_after_the_recording(tmp_path, monkeypatch):
     assert "leak" not in text
 
 
+def test_typical_length_uses_earlier_description_bodies(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    body = "Lead sentence here!  Discussing:\n\n* one\n* two"
+    eps = [{"date": "20260909", "title": "later", "description": "x" * 5000},
+           {"date": "20260701", "title": "a", "description": body + "\n\nIn this video:\n00:45 Topic\n01:30 More"},
+           {"date": "20260601", "title": "b", "description": body + "\n\nArbory Digital: https://example.org"}]
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "date": "2026-09-06"}, eps)
+    ep.show.description_footer = "Arbory Digital: https://example.org\n"
+    assert ai.description_body(eps[1]["description"]) == body
+    assert ai.description_body(eps[2]["description"], ep.show.description_footer) == body
+    assert ai._typical_length(ep) == len(body)              # the later 5000-character one is not counted
+    text = ai.examples(ep)
+    assert text.count("00:45 Topic") == 1 and "Arbory Digital" not in text   # no parsed chapters: kept as written
+    mid = "Lead.\n0:00 - Tickets\n2:16 – Sessions: what to see\n\nSubscribe for more!"
+    assert ai.description_body(mid) == "Lead.\n\nSubscribe for more!"      # chapter lines mid-description too
+
+
+def test_show_style_goes_into_the_prompts(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t"})
+    assert "mountain" not in ai.PREP_SYSTEM + ai.META_SYSTEM and "Discussing" not in ai.META_SYSTEM
+    ep.show.ai.style = "Recorded on a mountain bike. Descriptions end with a Discussing: list."
+    assert ai.with_style(ai.META_SYSTEM, ep).endswith("About this show:\n" + ep.show.ai.style)
+
+
 def test_metadata_chapters_are_youtube_valid(tmp_path, monkeypatch):
     from videofabriik.episode import ai
     from videofabriik.episode.plan import EditPlan, Piece
@@ -199,7 +261,11 @@ def test_metadata_chapters_are_youtube_valid(tmp_path, monkeypatch):
     plan = EditPlan(width=640, height=360, fps=30, pieces=[Piece(m0=0, m1=120, out0=0)], duration=120)
     tr = Transcript(source="x", model="m", language="en", duration=120, segments=[
         Segment(start=1, end=3, text="hello", words=_words("hello", 1.0))])
-    meta = ai.metadata(ep, tr, plan, FakeGrok())
+    plan.overlays = [plan_mod.Overlay(id="card2", kind="title", src="x.png", out0=61, out1=66, x=0, y=0, w=640,
+                                      h=360, lines=["LET'S TALK", "ADAPTTO()"], label="Let's talk / adaptTo()")]
+    llm = FakeGrok()
+    meta = ai.metadata(ep, tr, plan, llm)
+    assert "01:01 section card: LET'S TALK / ADAPTTO()" in llm.calls[0]["text"]
     assert [c.at for c in meta.chapters] == [0.0, 60]        # snapped to 0, too-close and past-end dropped
     md = ai.youtube_md(ep, meta, "grok (grok-4.7)")
     assert "In this video:\n00:00 Hello\n01:00 Workspace" in md
@@ -214,32 +280,76 @@ def test_untitled_episode_without_ai_keeps_a_clean_title_card(tmp_path, monkeypa
     assert llm is None and "provider" in why
 
 
-def test_sentences_split_on_punctuation_gaps_and_length():
-    from videofabriik.episode.ai import sentences
+def test_sentences_split_on_punctuation_gaps_and_length(tmp_path):
+    from videofabriik.episode.transcribe import sentences, write_markdown
 
     w = _words("one two three. four five six seven", gaps={5: 2.0})
     got = sentences(w, max_words=28, gap=1.2)
-    assert [t for _, t in got] == ["one two three.", "four five", "six seven"]
-    assert got[1][0] == pytest.approx(w[3].start)
+    assert [s.text for s in got] == ["one two three.", "four five", "six seven"]
+    assert [s.id for s in got] == [0, 1, 2] and (got[1].w0, got[1].w1) == (3, 4)
+    assert got[1].start == pytest.approx(w[3].start) and got[1].end == pytest.approx(w[4].end)
     assert len(sentences(_words(" ".join(["x"] * 60)), max_words=28)) == 3
+    tr = Transcript(source="x", model="m", language="en", duration=10, segments=[Segment(start=0, end=5, text="", words=w)])
+    write_markdown(tr, tmp_path / "t.md")
+    assert "[00:00] one two three.\n[00:01] four five\n[00:04] six seven" in (tmp_path / "t.md").read_text()
 
 
-def test_clear_spot_moves_auto_cut_ins_off_overlays():
-    from videofabriik.episode.plan import _clear_spot
+def test_schedule_moments_go_to_the_nearest_clear_spot():
+    from videofabriik.episode.plan import Want, schedule
 
     warn: list[str] = []
-    blocks = [(10.0, 17.0, "title card"), (20.0, 26.0, "a card")]
-    assert _clear_spot(12.0, 18.0, False, blocks, "x", warn) == pytest.approx((26.4, 32.4))
-    assert "moved" in warn[-1]
-    t0, t1 = _clear_spot(12.0, 60.0, True, blocks, "rec", warn)      # sticky: keeps its end
-    assert t0 == pytest.approx(26.4) and t1 == 60.0
-    assert _clear_spot(30.0, 35.0, False, blocks, "free", warn) == (30.0, 35.0)
-    far = [(10.0, 50.0, "long recording")]
-    assert _clear_spot(12.0, 15.0, False, far, "y", warn) == (12.0, 15.0)   # > 25 s away: left as placed
+    title = [(10.0, 17.0, "title card")]
+    got = schedule([Want(0, "a", t=15.0, dur=5.0)], title, 0, 600, warn)
+    assert got[0] == pytest.approx((17.4, 22.4))            # 4 s back is not enough room: just after
+    got = schedule([Want(0, "b", t=16.0, dur=5.0)], [(20.0, 30.0, "card")], 0, 600, warn)
+    assert got[0] == pytest.approx((14.6, 19.6))            # 1.4 s earlier beats 14.4 s later
+    got = schedule([Want(0, "b2", t=28.1, dur=6.0)], [(31.6, 38.6, "section card")], 0, 600, warn)
+    assert got[0] == pytest.approx((39.0, 45.0))            # never 3 s ahead of its cue: after the card
+    got = schedule([Want(0, "c", t=40.0, dur=5.0), Want(1, "d", t=41.0, dur=5.0)], title, 0, 600, warn)
+    assert got[0] == (40.0, 45.0) and got[1] == pytest.approx((45.4, 50.4))   # cut-ins clear each other too
+    assert warn[-1] == "d: moved +4.4s to clear the overlays around it"     # only moves past 3 s are reported
+    far = [(10.0, 80.0, "long recording")]
+    assert schedule([Want(0, "e", t=30.0, dur=5.0)], far, 0, 600, warn)[0] == (30.0, 35.0)
     assert "no clear spot" in warn[-1]
 
 
-def test_prep_prompt_drops_slate_and_lists_keep_clear(tmp_path, monkeypatch):
+def test_schedule_sticky_keeps_its_end():
+    from videofabriik.episode.plan import Want, schedule
+
+    warn: list[str] = []
+    got = schedule([Want(0, "rec", t=12.0, dur=28.0, until=40.0)], [(10.0, 17.0, "title card")], 0, 600, warn)
+    assert got[0] == pytest.approx((17.4, 40.0)) and "still ends" in warn[-1]
+    got = schedule([Want(0, "rec", t=12.0, dur=28.0, until=40.0)], [(35.0, 39.5, "card")], 0, 600, warn)
+    assert got[0] == (12.0, 40.0) and "left as placed" in warn[-1]     # never pushed past its `until:`
+
+
+def test_schedule_topic_span_lands_between_its_neighbours_with_air():
+    from videofabriik.episode.plan import Want, schedule
+
+    # Ep20: DA editor (listed before) 4:34-4:44, chat harness (listed after) 6:08; the checks panel
+    # illustrates the Experience Workspace talk from 4:10 to 6:00
+    warn: list[str] = []
+    fixed = {0: (274.0, 284.0), 2: (368.0, 378.0)}
+    busy = [(a, b, "x") for a, b in fixed.values()]
+    got = schedule([Want(1, "checks", t=250.0, dur=7.0, mode="topic_span", span_end=360.0)], busy, 0, 700, warn,
+                   fixed)
+    assert got[1] == pytest.approx((292.0, 299.0)) and not warn       # 4:52: 8 s after the DA editor
+    crowded = busy + [(300.0, 355.0, "recording")]
+    got = schedule([Want(1, "checks", t=250.0, dur=7.0, mode="topic_span", span_end=360.0)], crowded, 0, 700,
+                   warn, fixed)
+    assert got[1] == pytest.approx((284.4, 291.4))                    # no room for air: just clear of it
+
+
+def test_fixed_anchors_ignore_auto_placed_cut_ins(tmp_path, monkeypatch):
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t", "inserts": [
+        {"file": "grabs/bridge.jpg", "about": "the bridge"},
+        {"card": {"lines": ["Munich"]}, "at": "Munich meetup"}]})
+    words = _words("the Munich meetup is soon and the bridge was great and the Munich meetup again", 0.0)
+    fixed, bad = plan_mod.fixed_times(ep, words, 0.0)
+    assert fixed == {1: pytest.approx(words[1].start)} and not bad    # first mention, whatever the AI does
+
+
+def test_prep_prompt_shows_the_kept_talk_and_what_is_on_screen(tmp_path, monkeypatch):
     from videofabriik.episode import ai
 
     ep = _ep_with(tmp_path, monkeypatch, {"title": "", "inserts": [
@@ -248,11 +358,19 @@ def test_prep_prompt_drops_slate_and_lists_keep_clear(tmp_path, monkeypatch):
     words = _words("GoPro, start recording. Hi there and welcome. We crossed the bridge today.", start=1.0)
     tr = Transcript(source="x", model="m", language="en", duration=60,
                     segments=[Segment(start=1, end=10, text="", words=words)])
+    base = plan_mod.EditPlan(width=640, height=360, fps=30, duration=60,
+                             pieces=[plan_mod.Piece(m0=words[3].start - 0.2, m1=60, out0=0)])
+    base.overlays = [plan_mod.Overlay(id="title", kind="title", src="t.png", out0=0.5, out1=2.0, x=0, y=0, w=640,
+                                      h=360, label="title card"),
+                     plan_mod.Overlay(id="card0", kind="card", src="c.png", out0=20, out1=25, x=0, y=0, w=10, h=10,
+                                      label="Let's talk")]
     llm = FakeGrok()
-    ai.prep(ep, tr, llm)
+    ai.prep(ep, tr, llm, base)
     text = llm.calls[0]["text"]
-    assert "GoPro" not in text and "Hi there and welcome." in text
-    assert "the title card" in text and "already placed: Let's talk" in text
+    assert "GoPro" not in text and "Hi there and welcome." in text     # only what the edit keeps
+    assert "00:00-00:02 title card" in text and "00:20-00:25 Let's talk" in text
+    assert "[S0 00:00-00:01 BUSY: title card] Hi there and welcome." in text
+    assert "1: grabs/bridge.jpg — the bridge" in text and "0: " not in text.split("Already")[0]
     assert "Experience Workspace / adaptTo() / DC" not in ai.PREP_SYSTEM       # no Ep20 answer in the prompt
 
 
@@ -277,6 +395,11 @@ def test_package_is_cached_for_deliver(tmp_path, monkeypatch):
     assert "written by grok (grok-4.7)" in (ep.dir / "out" / "youtube.md").read_text()
     r.package(force=True)
     assert sum(c["schema"] == "Metadata" for c in llm.calls) == 2
+    tr = Transcript.load(work / "transcript.json")       # a same-length edit (h -> j) still busts the cache
+    tr.segments[0].words[0].text = "jello"
+    tr.save(work / "transcript.json")
+    r.package()
+    assert sum(c["schema"] == "Metadata" for c in llm.calls) == 3
 
 
 def test_join_fragments_rejoins_split_words_across_segments():
@@ -296,3 +419,34 @@ def test_join_fragments_rejoins_split_words_across_segments():
     tr = join_fragments(tr)
     assert tr.segments[1].text == "2.0, if multi-user docs.da.live"
     assert tr.segments[0].words[-1].text == "DA."
+
+
+def test_word_patches_keep_timing_and_check_the_old_words():
+    from videofabriik.episode.transcribe import WordPatch, apply_patches
+
+    w = _words("this is a gentic work on an experienced workspace page", 0.0, step=0.5)
+    tr = Transcript(source="x", model="m", language="en", duration=10, segments=[Segment(start=0, end=6, text="", words=w)])
+    tr, done = apply_patches(tr, [
+        WordPatch(w0=2, w1=3, old="a gentic", new="agentic"),                  # two words -> one
+        WordPatch(w0=6, w1=8, old="an experienced workspace", new="an Experience Workspace"),
+        WordPatch(w0=0, w1=0, old="that", new="THIS"),                         # does not match: ignored
+        WordPatch(w0=40, w1=41, old="x", new="y")])                            # out of range: ignored
+    assert len(done) == 2
+    ws = tr.words
+    assert [x.text for x in ws] == ["this", "is", "agentic", "work", "on", "an", "Experience", "Workspace", "page"]
+    assert (ws[2].start, ws[2].end) == (w[2].start, w[3].end)                  # the span's timing, shared out
+    assert (ws[6].start, ws[6].end) == (w[7].start, w[7].end)                  # one-for-one keeps each word's
+
+
+def test_proofread_maps_fixes_to_word_indices(tmp_path, monkeypatch):
+    from videofabriik.episode import ai
+
+    ep = _ep_with(tmp_path, monkeypatch, {"title": "t"})
+    w = _words("Hello there. We use a gentic tools daily. Bye.", 0.0)
+    tr = Transcript(source="x", model="m", language="en", duration=10, segments=[Segment(start=0, end=6, text="", words=w)])
+    llm = FakeGrok(fixes=[ai.Fix(sentence_id=1, old="a gentic", new="agentic"),
+                          ai.Fix(sentence_id=0, old="a gentic", new="agentic"),     # wrong sentence
+                          ai.Fix(sentence_id=2, old="Bye.", new="Bye.")])          # no change
+    patches, missed = ai.proofread(ep, tr, llm)
+    assert [(p.w0, p.w1, p.new) for p in patches] == [(4, 5, "agentic")]
+    assert len(missed) == 2 and "[S1] We use a gentic tools daily." in llm.calls[0]["text"]

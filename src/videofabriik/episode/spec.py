@@ -139,6 +139,12 @@ class AICfg(BaseModel):
     provider: str | None = None    # cursor | claude | grok; None = skip the AI steps
     model: str | None = None
     effort: str | None = None
+    # what the show is and how its packaging reads (house format, title asides); the prompts themselves
+    # stay generic, so a second show needs only its own show.yaml
+    style: str = ""
+    # proofread the transcript before captions and cut-ins (misheard names and terms); off until you have
+    # looked at what it changes on an episode or two
+    proofread: bool = False
 
 
 class Output(BaseModel):

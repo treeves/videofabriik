@@ -18,6 +18,8 @@ vf job new 2026-09-06-ep20 --episode 20 --title "Experience Workspace / adaptTo(
 vf job transcript 2026-09-06-ep20     # ~10 min: sync + transcript -> out/transcript.md
 # read out/transcript.md, drop grabs in grabs/, list them in job.yaml with a time or a phrase
 vf job check 2026-09-06-ep20          # files, kit, phrases all resolve? layout stills in out/preview/
+vf job place 2026-09-06-ep20          # where every grab landed and why (AI picks for ones without `at:`)
+vf job place 2026-09-06-ep20 --pin    # happy with them? write them into job.yaml as fixed times
 vf job run 2026-09-06-ep20            # or: status: ready, and let the nightly queue take it
 ```
 
@@ -128,7 +130,9 @@ The forest show file is the reference; every key has a default. The parts you wi
   file named like `*esv2*` or `*enhanced*` (Adobe Podcast output) is taken as already clean.
 - `transcribe.model`: `large-v3-turbo` (default), `distil-large-v3` or `medium.en` for speed.
 - `ai.provider`: `cursor`, `claude`, or `grok` for cut-in placement and YouTube packaging; leave null to
-  use the template.
+  use the template. `ai.style` says what the show is and how its packaging reads (house format,
+  title asides); the prompts themselves are show-agnostic. `ai.proofread: true` has the model fix
+  misheard names and terms in the transcript before captions (see below).
 
 ## AI: Grok writes the titles and places the grabs
 
@@ -139,32 +143,68 @@ available as `provider: grok`.
 
 | step | when | what the model gets | what it decides |
 |---|---|---|---|
-| prep (stage `place`) | before the edit, only if needed | transcript (master clock), host notes, each unplaced grab's picture (screen recordings: a still) and `about:` | the on-screen title when `title:` is empty; a time for every cut-in without `at:` |
-| metadata (stage `deliver`) | after the render | past episodes from `examples.yaml`, host notes, links, transcript on the output clock | 3 title options, description in the show's voice, chapters, tags, thumbnail words |
+| proofread (stage `transcribe`, opt-in) | after transcription | numbered sentences, glossary, people, notes, links | misheard words to fix: sentence, exact old words, new words |
+| prep (stage `place`) | before the edit, only if needed | numbered sentences on the output clock with what is already on screen, host notes, each unplaced grab's picture (screen recordings: a still) and `about:` | the on-screen title when `title:` is empty; for every cut-in without `at:`, the sentence it belongs to (`moment`) or the stretch of talk it illustrates (`topic_span`) |
+| metadata (stage `deliver`, or `vf job package`) | after the plan | past episodes from `examples.yaml`, host notes, links, section cards and cut-ins with their times, transcript on the output clock | 3 title options, description in the show's voice, chapters, tags, thumbnail words |
+
+**Placement.** The model says *which sentence* a grab belongs to; Python decides *when* it shows.
+
+- The place stage builds the real timeline first (`plan.build_base`: trims, pace cuts, intro, title
+  card, lower thirds, every cut-in with `at:` including its `until:`), so the model reads lines like
+  `[S41 02:45-02:51] ...` and `[S64 09:31-09:38 BUSY: card "Let's talk adaptTo()!!"] ...` in the
+  finished video's times, only for the talk the episode keeps (no "GoPro, start recording").
+- It answers with sentence numbers: `moment` when you say or point at what the grab shows, or
+  `topic_span` (first and last sentence of the discussion) when nothing you say names it, like Ep20's
+  checks-panel screenshot.
+- `plan.schedule` then places them, deterministically: moments first, at their sentence if that is
+  clear, else the nearest clear start from 1.5 s before to 25 s after (later preferred: seconds early
+  gives the grab away). Topic spans next: the first start inside the topic that comes after the
+  cut-in listed before it, ends before the one listed after it, and leaves 8 s of air (0.4 s if the
+  topic is crowded). A sticky cut-in (`until:`) can start later but never ends later. Cut-ins with
+  `at:` never move; an overlap there is only warned about.
+- Phrase anchors (`at: "the Munich meetup"`) search forward from the previous cut-in *with* `at:`,
+  so an AI pick can never push a later phrase past the mention you meant.
+- Picks are cached in `work/placed.json` per grab, by what it shows (file, size, date, `about:`,
+  card text, `src_in`), not by its place in the list. Pin one grab, add one, reorder them or change
+  a duration, and only new grabs are asked about. Picks are stored on the master clock, so a new
+  pace or trim needs no new call either. `vf job place <job> --force` asks again about all of them.
+- `vf job place <job>` runs through the plan and prints every cut-in's screen time, master time,
+  who placed it and why. `--pin` writes the AI's picks (and its on-screen title, if `title:` was
+  empty) into job.yaml as fixed `at:` times, keeping your comments and layout; the old file goes to
+  `job.yaml.bak`, and `--dry-run` shows the changes first. A pinned job needs no AI and survives a
+  deleted `work/`.
+
+**Packaging.**
 
 - The voice comes from `shows/<show>/examples.yaml`: titles, descriptions and chapter lists of past
-  episodes, newest first, built from the playlist with `vf show examples`. Only episodes published
-  before the job's `date` are shown, so rebuilding an old episode never hands the model its own
-  published description.
+  episodes, newest first, built from the playlist with `vf show examples`, plus `ai.style` in
+  show.yaml. Only episodes published before the job's `date` are shown or counted, so rebuilding
+  an old episode never hands the model its own published description, and its length target is the
+  median of the earlier description bodies (chapter lines and the show footer left out).
+- Section cards on screen are listed with their times, and chapters start at them when they mark a
+  new topic (Ep20's adaptTo() chapter starts at the "Let's talk adaptTo()!!" card).
 - Chapters are made YouTube-valid after the call (first at 0:00, at least 10 s apart, none past the
   end) and land in `youtube.md` under "In this video:", the way the published descriptions do it.
-- The model sees the transcript one sentence per line with word-accurate times (Whisper's own
-  segments run ~30 s, too coarse to place a grab), only the part of the take the episode keeps
-  (no "GoPro, start recording"), and "keep clear" windows: the title card and anything already
-  placed with an explicit `at:`. Cut-ins are listed in the order you expect them; it keeps that
-  order when the transcript does not decide.
-- After the call, an auto-placed cut-in that still lands on the title card, a text card or another
-  cut-in moves later until it is clear (up to 25 s; a sticky one keeps its end). Explicit `at:`
-  values are never moved, only warned about.
-- Placements and the title are logged with the model's one-line reason, and kept in
-  `work/placed.json`. An explicit `at:` or `title:` always wins; the model only fills gaps.
 - `vf job package <job>` writes `out/youtube.md` from the plan alone, so you can read and redo the
-  packaging without a render (`--force` asks the model again). The final deliver step reuses it.
-- Without a key the job still finishes: unplaced cut-ins try a text match of `about:` against the
-  transcript (and are skipped with a warning if it fails), the title card shows "EP n" alone, and
-  `youtube.md` comes from a template built from your notes and links.
-- Cost: one prep call and one metadata call per episode. On `provider: cursor` that draws from the
-  included Cursor pool. Transcription stays local (`faster-whisper`).
+  packaging without a render (`--force` asks the model again). The final deliver step reuses it
+  until the plan, the transcript, the links, the notes or the show's AI settings change.
+
+**Proofreading** (`ai.proofread: true`, off by default). After transcription, the model lists
+misheard names and terms ("an experienced workspace page" -> "Experience Workspace"); a fix applies
+only where the words still read as quoted, and keeps the words' timing. Every change is listed in
+`out/proofread.md`; a wrong one is undone with a `fixes:` entry or by turning it off. Fixes are
+cached in `work/transcript.proofread.json`. On Ep20 it found four, all right, and left alone the
+ones it was unsure of.
+
+**Without a key** the job still finishes: unplaced cut-ins try a text match of `about:` against the
+transcript (and are skipped with a warning if it fails), the title card shows "EP n" alone, and
+`youtube.md` comes from a template built from your notes and links. Once a key is present, the AI
+steps run again by themselves.
+
+**Cost:** one prep call and one metadata call per episode (plus one proofread call if on), 60-110 s
+each. On `provider: cursor` that draws from the included Cursor pool. Transcription stays local
+(`faster-whisper`). Images that a provider rejects are retried without images, and the error is
+logged.
 
 ### Setting up the key
 
@@ -183,14 +223,15 @@ Then the verification job: Ep20 with no title and every grab described only in w
 ```bash
 uv run vf job check 2026-09-06-ep20-ai      # should say "AI: cursor (grok-4.7) writes the packaging and
                                             #  the on-screen title and places 7 cut-ins"
-uv run vf job run 2026-09-06-ep20-ai --until plan   # ~1 min: Grok titles it and places the grabs
-uv run vf job run 2026-09-06-ep20-ai                # render + packaging (~25 min on baymax)
+uv run vf job place 2026-09-06-ep20-ai   # ~2 min: Grok titles it and places the grabs; prints the table
+uv run vf job package 2026-09-06-ep20-ai # ~1 min: youtube.md from the plan
+uv run vf job run 2026-09-06-ep20-ai     # render + deliver (~25 min on baymax; reuses the packaging)
 cat ~/videofabriik-jobs/jobs/2026-09-06-ep20-ai/out/youtube.md
 ```
 
 The published cut put the grabs at about 0:27, 2:48, 4:35, 4:52 and 6:09 (sunset, robots, two
 Workspace screenshots, the chat-harness recording), then 9:40 and 9:58 (audience, Berlin ride), on
-the output clock. Placements within a sentence or two of those are a pass.
+the output clock. Placements within a sentence or two of those are a pass, with no overlap warnings.
 
 ## How the cameras line up
 
@@ -276,24 +317,32 @@ Lessons that are now defaults: thread every scale filter (single-threaded swscal
 `veryfast` (13x quicker than `medium` at the same size on this footage), one chunk at a time
 (parallel chunks oversubscribe), a limiter after loudnorm (AAC adds peaks).
 
-### AI check on Ep20 (2026-12-31, grok-4.7 through the Cursor pool, on baymax)
+### AI check on Ep20 (grok-4.7 through the Cursor pool, on baymax)
 
-`2026-09-06-ep20-ai` has no title and seven grabs described only in words. Grok's placements against
-the published cut, on the output clock:
+`2026-09-06-ep20-ai` has no title and seven grabs described only in words. Placements against the
+published cut, on the output clock:
 
-| grab | published | Grok |
-|---|---|---|
-| sunset (new home) | 0:27 | 0:26 |
-| robots ("ordering the clankers around") | 2:47 | 2:45 |
-| DA editor screenshot | 4:35 | 4:34 |
-| checks panel screenshot (never mentioned) | 4:52 | 5:41 |
-| chat-harness screen recording | 6:09 | 6:08 |
-| adaptTo() audience (moved off the card it landed on) | 9:40 | 9:39 |
-| Berlin ride | 9:58 | 9:52 |
+| grab | published | v1 (2026-12-31) | v2 (2027-01-01) |
+|---|---|---|---|
+| sunset (new home) | 0:27 | 0:26 | 0:26.2 |
+| robots ("ordering the clankers around") | 2:47 | 2:45 | 2:45.6 |
+| DA editor screenshot | 4:35 | 4:34 | 4:34.7 |
+| checks panel screenshot (never mentioned) | 4:52 | 5:41 | 4:52.7 |
+| chat-harness screen recording | 6:09 | 6:08 | 6:08.4 |
+| adaptTo() audience | 9:40 | 9:39 | 9:39.0 |
+| Berlin ride | 9:58 | 9:52 | 9:52.4 |
 
-The first version saw only Whisper's ~30 s segments and missed three grabs by 15-21 s; sentence-level
-times fixed that. On-screen title: "AEM GDC / Experience Workspace / adaptTo() / Munich" (published:
-"Experience Workspace / adaptTo() / DC & Munich UG's"). Packaging came back in the house format (a
-short lead and a "Discussing:" list with all four links on the right bullets, about 550 characters)
-with chapters from 0:00 and titles like "AEM GDC in DC, Experience Workspace & Munich! (from a Florida
-bike ride)". Each call takes 30-75 s; two per episode.
+v1 had the model write seconds, with keep-clear windows guessed on the master clock. v2 has it name
+sentences on the real timeline and schedules them in Python: the checks panel is a `topic_span`
+over the Experience Workspace talk, so it lands 8 s after the DA editor closes, as in the published
+cut; the audience photo's cue ("So, adaptTo()", 9:28) sits under the fixed "Let's talk adaptTo()!!"
+card, so it follows the card. No overlap warnings. Three things the live runs taught, now in the
+prompt or the scheduler: a grab nothing in the talk names is a `topic_span`, never a `moment`; a
+topic span covers the whole discussion, not its tail; a moment moves at most 1.5 s earlier.
+
+On-screen titles vary by run ("DC meetup / Experience Workspace / adaptTo() / Munich"; published:
+"Experience Workspace / adaptTo() / DC & Munich UG's"). Packaging: a short lead and a "Discussing:"
+list with all four links on the right bullets, chapters from 0:00 with adaptTo() at the card, titles
+like "Adobe Experience Workspace: kind of like DA 2.0! (from a Florida trail)". Pinning: `--pin`
+wrote all seven times and the title into job.yaml; the rerun made no AI call and put every grab at
+the same time, and the unpinned file reused all seven cached picks.
