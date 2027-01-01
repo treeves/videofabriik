@@ -1,7 +1,7 @@
 # Episode AI v2: Architecture & Implementation Plan
 
-Status: **Proposed design plan** (branch from `main` at `823cb6f`, following PR #1).
-Intended implementer: **Grok** (via Cursor / Grok Build).
+Status: **Implemented** on branch `episode-ai-v2` (2027-01-01); see "As built" at the end and
+docs/EPISODES.md for the user-facing description. Proposed by Grok (via Cursor / Grok Build).
 
 ## Goals & Constraints
 
@@ -231,3 +231,38 @@ uv run vf job package 2026-09-06-ep20-ai --force
 - `checks panel` (`topic_span`) lands cleanly inside the Experience Workspace section between `DA editor` and `chat harness` (near `4:52`, rather than `5:41`).
 - `out/youtube.md` aligns the `adaptTo()` chapter with the `"Let's talk adaptTo()!!"` card (`09:31`) and stays within the show's voice/length without leaking Ep20's published description.
 - Pinning one grab in `job.yaml` and re-running `--until plan` makes **0** LLM calls for the remaining grabs.
+
+---
+
+## As built (2027-01-01)
+
+Everything above is in, verified on `2026-09-06-ep20-ai` on baymax (results table in
+docs/EPISODES.md: all seven grabs within 6 s of the published cut, checks panel at 4:52.7, zero
+overlap warnings, adaptTo() chapter at the card, pinning makes no further calls). Where it differs
+from the plan, and why:
+
+- **No `timeline` stage.** `stage_place` calls `plan.build_base()` in memory when it needs the model;
+  `stage_plan` calls `plan.build()` = `finalize(build_base(...))`. The stage list and `--until`
+  are unchanged for users.
+- **Cache by content, not index.** `placed.json` keeps a pool of picks keyed by `ai.insert_key()`
+  (file, size, mtime, `about`, card, `src_in`). Reordering or inserting grabs reuses picks as well as
+  pinning does. Fixed `at:` values and the title card are deliberately *not* in the key: the model
+  picks by content and the scheduler moves picks off whatever is on screen, so a moved fixed
+  cut-in reruns only `plan`. Picks store master-clock times (plus the sentence IDs for the log).
+- **Scheduler look-back is 1.5 s, not 4 s.** On Ep20 the audience photo's cue sits 3 s before a fixed
+  section card; a 4 s look-back put it ahead of the card. Later stays preferred (cost 1.5x for
+  earlier). Moves under 3 s are not reported as warnings.
+- **Topic spans are bounded by the neighbours in list order** (start after the one listed before,
+  end before the one listed after) whenever that leaves room, then take the first start with 8 s
+  of air, else 0.4 s. That is what lands the checks panel at 4:52.7 even when the model's span is
+  the whole Experience Workspace talk.
+- **Prompt rules added from live runs:** nothing-matched grabs are `topic_span`, never `moment`; a
+  span covers the whole discussion; titles drop a topic rather than clip a name.
+- **`--pin` writes where the plan put each cut-in** (after scheduling), converted to the master
+  clock with two decimals, quoted, via ruamel.yaml (comments and layout kept, `job.yaml.bak`).
+- **Proofread patches are (sentence, old words, new words)** rather than word indices: easier for the
+  model to get right; the code finds the words inside that sentence and applies them only if they
+  still match. A different word count shares the span's time out by length. Ships off; on Ep20 it
+  made four correct fixes in ~90 s.
+- **AI stage keys include whether credentials are present**, so a job that ran keyless reruns its AI
+  steps once the key appears. `--force <stage>` also bypasses that stage's own cache.
