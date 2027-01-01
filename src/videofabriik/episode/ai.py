@@ -94,6 +94,8 @@ what looks free.
   sits inside it. The edit puts it early in that stretch, after the cut-in listed before it.
 - They are listed in the order the host expects them to appear. When the transcript does not settle
   where one goes, keep that order: after the previous cut-in's topic and before the next one's.
+- No words in the transcript match what it shows: that is a topic_span over the discussion it
+  belongs to, never a moment.
 - Say in the reason which words or topic you matched, or that nothing matched.
 Return an empty list when there are no cut-ins."""
 
