@@ -144,8 +144,8 @@ class FakeGrok:
 
         self.calls.append({"schema": schema.__name__, "text": text, "images": len(images or []), "system": system})
         if schema is ai.Prep:
-            ids = [int(x) for x in re.findall(r"^\[S(\d+) ", text, re.M)]
-            listed = [int(x) for x in re.findall(r"^(\d+): ", text, re.M)]
+            ids = [int(x) for x in re.findall(r"^\[S(\d+) ", text, re.MULTILINE)]
+            listed = [int(x) for x in re.findall(r"^(\d+): ", text, re.MULTILINE)]
             sid = self.sentence if self.sentence is not None else ids[-1]
             return ai.Prep(screen_title="Experience Workspace / adaptTo()",
                            placements=[*(ai.Placement(index=i, mode=self.mode, sentence_id=sid, end_sentence_id=self.end,
@@ -301,11 +301,13 @@ def test_schedule_moments_go_to_the_nearest_clear_spot():
     title = [(10.0, 17.0, "title card")]
     got = schedule([Want(0, "a", t=15.0, dur=5.0)], title, 0, 600, warn)
     assert got[0] == pytest.approx((17.4, 22.4))            # 4 s back is not enough room: just after
-    got = schedule([Want(0, "b", t=17.0, dur=5.0)], [(20.0, 30.0, "card")], 0, 600, warn)
-    assert got[0] == pytest.approx((14.6, 19.6))            # 2.4 s earlier beats 13.4 s later
+    got = schedule([Want(0, "b", t=16.0, dur=5.0)], [(20.0, 30.0, "card")], 0, 600, warn)
+    assert got[0] == pytest.approx((14.6, 19.6))            # 1.4 s earlier beats 14.4 s later
+    got = schedule([Want(0, "b2", t=28.1, dur=6.0)], [(31.6, 38.6, "section card")], 0, 600, warn)
+    assert got[0] == pytest.approx((39.0, 45.0))            # never 3 s ahead of its cue: after the card
     got = schedule([Want(0, "c", t=40.0, dur=5.0), Want(1, "d", t=41.0, dur=5.0)], title, 0, 600, warn)
     assert got[0] == (40.0, 45.0) and got[1] == pytest.approx((45.4, 50.4))   # cut-ins clear each other too
-    assert warn == ["d: moved +4.4s to clear the overlays around it"]       # only moves past 3 s are reported
+    assert warn[-1] == "d: moved +4.4s to clear the overlays around it"     # only moves past 3 s are reported
     far = [(10.0, 80.0, "long recording")]
     assert schedule([Want(0, "e", t=30.0, dur=5.0)], far, 0, 600, warn)[0] == (30.0, 35.0)
     assert "no clear spot" in warn[-1]

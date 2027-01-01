@@ -327,9 +327,9 @@ class Runner:
                     e = {**got[i], "key": fps[i], "by": by}
                     placements[i] = pool[fps[i]] = e
                     where = f"S{e['sentence']}" + (f"-S{e['end_sentence']}" if e["end_sentence"] is not None else "")
+                    o = base.m2o_snap(e["m0"])
                     self.log(f"   {provider.name} put cut-in {i} at {where} ({e['mode']}, "
-                             f"{base.m2o_snap(e['m0']) / 60:.0f}:{base.m2o_snap(e['m0']) % 60:04.1f}): "
-                             f"{e['reason'][:90]}")
+                             f"{int(o // 60)}:{o % 60:04.1f}): {e['reason'][:90]}")
         bys = sorted({e["by"] for e in placements.values()})
         result = {"format": PLACED_FORMAT, "ctx": ctx, "by": ", ".join(bys) or None,
                   "screen_title": title if want_title else None, "title": title,

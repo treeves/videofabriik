@@ -296,11 +296,12 @@ def _earliest(gaps: list[tuple[float, float]], dur: float, s0: float, s_last: fl
 
 def schedule(wants: list[Want], busy: list[tuple[float, float, str]], lo: float, hi: float,
              warnings: list[str], fixed: dict[int, tuple[float, float]] | None = None, gap: float = 0.4,
-             breath: float = 8.0, back: float = 4.0, ahead: float = 25.0) -> dict[int, tuple[float, float]]:
+             breath: float = 8.0, back: float = 1.5, ahead: float = 25.0) -> dict[int, tuple[float, float]]:
     """Find every auto-placed cut-in a clear spot on the output clock; nothing fixed moves.
 
     moment      (tied to a sentence) first, in list order: its cue time if clear, else the nearest clear
-                start from `back` s before to `ahead` s after, later preferred.
+                start from `back` s before to `ahead` s after, later preferred. Only a little before:
+                a grab seconds ahead of its cue gives it away (and may jump a section card).
     topic_span  (illustrates a stretch of talk) next: the first start inside its topic, after the cut-in
                 listed before it and before the one listed after it, with `breath` s of air around it
                 (or just `gap` s if the topic is crowded).

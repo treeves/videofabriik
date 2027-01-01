@@ -89,7 +89,8 @@ what looks free.
   sentence where that starts, so it appears as the topic comes up. end_sentence_id is null.
 - mode "topic_span" when it illustrates a stretch of talk with no single spoken cue (a screenshot of a
   feature discussed for a minute or two): sentence_id and end_sentence_id are the first and last
-  sentences of that stretch, and the edit picks a clear moment inside it.
+  sentences of the whole discussion of that topic, from where it starts, even when another cut-in
+  sits inside it. The edit puts it early in that stretch, after the cut-in listed before it.
 - They are listed in the order the host expects them to appear. When the transcript does not settle
   where one goes, keep that order: after the previous cut-in's topic and before the next one's.
 - Say in the reason which words or topic you matched, or that nothing matched.
