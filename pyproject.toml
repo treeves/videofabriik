@@ -30,6 +30,7 @@ dependencies = [
     "faster-whisper>=1.2.1",
     "yt-dlp>=2026.12.12",
     "cursor-sdk>=1.6.0",
+    "ruamel-yaml>=0.18",
 ]
 
 [project.optional-dependencies]

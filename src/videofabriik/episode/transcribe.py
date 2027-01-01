@@ -159,6 +159,57 @@ def _trailing_punct(text: str) -> str:
     return m.group(0) if m else ""
 
 
+class WordPatch(BaseModel):
+    """Replace words w0..w1 (indices into Transcript.words) that read `old` with `new`."""
+
+    w0: int
+    w1: int
+    old: str
+    new: str
+
+
+def apply_patches(tr: Transcript, patches: list[WordPatch]) -> tuple[Transcript, list[WordPatch]]:
+    """Proofreading fixes by word index, applied only where the words still read `old`.
+
+    Each replacement keeps the span's timing: a one-for-one swap keeps every word's own times; a
+    different word count shares the span out by length. Returns the transcript and what was applied."""
+    where = [(si, wi) for si, seg in enumerate(tr.segments) for wi in range(len(seg.words))]
+    applied, taken = [], set()
+    for p in sorted(patches, key=lambda p: -p.w0):
+        if not (0 <= p.w0 <= p.w1 < len(where)) or where[p.w0][0] != where[p.w1][0]:
+            continue
+        if taken & set(range(p.w0, p.w1 + 1)):
+            continue
+        si, j0 = where[p.w0]
+        j1 = where[p.w1][1]
+        seg = tr.segments[si]
+        run = seg.words[j0 : j1 + 1]
+        if [_norm(w.text) for w in run] != [t for t in (_norm(x) for x in p.old.split()) if t]:
+            continue
+        new = p.new.split()
+        if not new:
+            continue
+        tail = _trailing_punct(run[-1].text)
+        if tail and not _trailing_punct(new[-1]):
+            new[-1] += tail
+        prob = min(w.prob for w in run)
+        if len(new) == len(run):
+            repl = [Word(start=w.start, end=w.end, text=t, prob=prob) for w, t in zip(run, new, strict=True)]
+        else:
+            t0, t1 = run[0].start, run[-1].end
+            total = sum(len(t) for t in new)
+            repl, t = [], t0
+            for tok in new:
+                dt = (t1 - t0) * len(tok) / total
+                repl.append(Word(start=t, end=t + dt, text=tok, prob=prob))
+                t += dt
+        seg.words[j0 : j1 + 1] = repl
+        seg.text = " ".join(w.text for w in seg.words)
+        taken |= set(range(p.w0, p.w1 + 1))
+        applied.append(p)
+    return tr, applied[::-1]
+
+
 # ---------------------------------------------------------------- caption and review files
 
 
@@ -175,11 +226,47 @@ def mmss(t: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
+class Sentence(BaseModel):
+    """A word-timed sentence: what people read in transcript.md and what the AI places cut-ins by."""
+
+    id: int
+    start: float      # master-clock seconds
+    end: float
+    text: str
+    w0: int           # index of its first and last word in the word list it was cut from
+    w1: int
+
+
+def sentences(words: list[Word], max_words: int = 28, gap: float = 1.2) -> list[Sentence]:
+    """Split words into sentences on end punctuation, a pause over `gap` seconds or `max_words`.
+
+    Whisper's segments run ~30 s, too coarse to place a grab or to read for timings."""
+    out: list[Sentence] = []
+    cur: list[int] = []
+
+    def close() -> None:
+        if cur:
+            out.append(Sentence(id=len(out), start=words[cur[0]].start, end=words[cur[-1]].end,
+                                text=" ".join(words[k].text for k in cur), w0=cur[0], w1=cur[-1]))
+            cur.clear()
+
+    for k, w in enumerate(words):
+        if cur and (w.start - words[cur[-1]].end > gap or len(cur) >= max_words):
+            close()
+        cur.append(k)
+        if w.text.endswith((".", "?", "!")):
+            close()
+    close()
+    return out
+
+
 def write_markdown(tr: Transcript, path: Path, title: str = "") -> None:
-    """The file a person reads to place screen grabs: one line per sentence-ish segment, master times."""
+    """The file a person reads to place screen grabs: one line per sentence, master-clock times.
+
+    The same sentences the AI reads, so a time you copy from here is the time it would pick."""
     lines = [f"# Transcript{': ' + title if title else ''}", "",
              "Times are on the master-audio clock. Use them (or a quoted phrase) in job.yaml `at:` values.", ""]
-    for s in tr.segments:
+    for s in sentences(tr.words):
         lines.append(f"[{mmss(s.start)}] {s.text}")
     path.write_text("\n".join(lines) + "\n")
 

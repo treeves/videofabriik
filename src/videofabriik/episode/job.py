@@ -2,6 +2,9 @@
 
     discover -> sync -> transcribe -> place -> plan -> graphics -> audio -> render -> deliver
 
+place asks the AI which sentence (or stretch of talk) each cut-in without `at:` belongs to; plan turns
+that into screen time, scheduling it into a clear spot around everything fixed.
+
 Each stage records a key (a hash of what it read) in work/state.json. A rerun skips every stage whose
 key still matches and whose outputs exist, so after an edit to job.yaml only what depends on the
 change runs again; render goes further and reuses unchanged chunks. One job runs at a time per job
@@ -30,11 +33,20 @@ from . import render as render_mod
 from .discover import Media, discover
 from .spec import Episode, load_episode
 from .sync import Sync, sync
-from .transcribe import Transcript, apply_fixes, join_fragments, transcribe, write_markdown
+from .transcribe import (
+    Transcript,
+    WordPatch,
+    apply_fixes,
+    apply_patches,
+    join_fragments,
+    transcribe,
+    write_markdown,
+)
 
 STAGES = ["fetch", "discover", "sync", "transcribe", "place", "plan", "graphics", "audio", "render", "deliver"]
-VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 2, "place": 2, "plan": 3, "graphics": 2, "audio": 2,
+VERSION = {"fetch": 1, "discover": 1, "sync": 1, "transcribe": 3, "place": 3, "plan": 4, "graphics": 2, "audio": 2,
            "render": 1, "deliver": 1}
+PLACED_FORMAT = 3
 
 
 class JobError(RuntimeError):
@@ -66,6 +78,7 @@ class Runner:
         self.state = json.loads(self.state_path.read_text()) if self.state_path.is_file() else {}
         self.log_path = self.ep.out / "log.txt"
         self.keys: dict[str, str] = {}
+        self.forcing: set[str] = set()    # stages asked to rerun: they also skip their own caches
 
     # ---------------------------------------------------------------- plumbing
 
@@ -110,6 +123,7 @@ class Runner:
         force = set(force or [])
         if "all" in force:
             force = set(STAGES)
+        self.forcing = force
         last = STAGES.index(until)
         lock = self.lock()
         t_all = time.time()
@@ -186,7 +200,10 @@ class Runner:
         raw = ep.work / "transcript.raw.json"
         out = ep.work / "transcript.json"
         md = ep.out / "transcript.md"
-        key = _h(VERSION["transcribe"], self.keys["discover"], cfg.model_dump(), ep.show.glossary, ep.show.fixes)
+        proof = ([ep.show.ai.provider, ep.show.ai.model, ep.job.notes, ep.job.links,
+                  sorted(p.name for p in ep.show.people.values()), ai_mod.ai_ready(ep)]
+                 if ep.show.ai.proofread else None)
+        key = _h(VERSION["transcribe"], self.keys["discover"], cfg.model_dump(), ep.show.glossary, ep.show.fixes, proof)
         if plan_only:
             return key, [out, md]
         media = self.load_json("media.json", Media)
@@ -209,37 +226,115 @@ class Runner:
         else:
             self.log("   reusing the raw transcript (same audio, model and glossary)")
         tr = apply_fixes(join_fragments(Transcript.load(raw)), ep.show.fixes)
+        if ep.show.ai.proofread:
+            tr = self._proofread(tr, raw_key)
         tr.save(out)
         write_markdown(tr, md, ep.job.title)
         self.log(f"   {len(tr.words)} words; read it at {md}")
 
+    def _proofread(self, tr: Transcript, raw_key: str) -> Transcript:
+        """The AI's fixes for misheard words, cached in work/transcript.proofread.json and listed in
+        out/proofread.md so you can see what it changed. Any failure leaves the transcript as it was."""
+        ep = self.ep
+        cache = ep.work / "transcript.proofread.json"
+        key = _h(raw_key, ep.show.fixes, ep.show.glossary, sorted(p.name for p in ep.show.people.values()),
+                 ep.job.notes, ep.job.links, ep.show.ai.provider, ep.show.ai.model, ep.show.ai.style)
+        data = json.loads(cache.read_text()) if cache.is_file() else {}
+        if data.get("key") == key and "transcribe" not in self.forcing:
+            patches = [WordPatch(**d) for d in data.get("patches", [])]
+            self.log(f"   proofread: reusing {len(patches)} fixes from {data.get('by')}")
+        else:
+            provider, why = ai_mod.provider_for(ep)
+            if provider is None:
+                self.log(f"   proofread skipped: {why}")
+                return tr
+            t0 = time.time()
+            try:
+                patches, missed = ai_mod.proofread(ep, tr, provider)
+            except Exception as e:  # noqa: BLE001  (a proofreading hiccup must not stop the job)
+                self.log(f"   proofread failed: {e}; keeping the transcript as transcribed")
+                return tr
+            by = f"{provider.name} ({provider.model})"
+            self.log(f"   proofread by {by} in {time.time() - t0:.0f}s: {len(patches)} fixes")
+            for m in missed:
+                self.log(f"   proofread: ignored {m}")
+            cache.write_text(json.dumps({"key": key, "by": by, "patches": [p.model_dump() for p in patches],
+                                         "ignored": missed}, indent=1))
+        words = tr.words
+        context = {p.w0: " ".join(w.text for w in words[max(0, p.w0 - 4) : p.w1 + 5]) for p in patches}
+        tr, applied = apply_patches(tr, patches)
+        rows = [f"- `{p.old}` -> `{p.new}` ({context[p.w0]})" for p in applied]
+        (ep.out / "proofread.md").write_text("# Proofreading fixes\n\nApplied to the transcript, captions and "
+                                             "cut-in matching. Wrong ones: add a `fixes:` entry or turn "
+                                             "`ai.proofread` off.\n\n" + ("\n".join(rows) or "(none)") + "\n")
+        for r in rows:
+            self.log(f"   proofread: {r[2:]}")
+        return tr
+
     def stage_place(self, plan_only: bool):
-        """AI prep before the edit: the on-screen title if job.yaml has none, times for cut-ins without `at`."""
+        """AI prep before the edit: the on-screen title if job.yaml has none, and which sentence (or stretch
+        of talk) each cut-in without `at:` belongs to.
+
+        Picks are cached per cut-in by what it shows (ai.insert_key), so pinning one with `at:`, adding a
+        grab or reordering the list asks only about what is new. Fixed cut-ins and the title card do not
+        enter the key: the plan stage moves picks off whatever is on screen, deterministically."""
         ep = self.ep
         want_title, need = ai_mod.needs_prep(ep)
-        files = [ep.resolve(ep.job.inserts[i].file) for i in need if ep.job.inserts[i].file]
-        key = _h(VERSION["place"], self.keys["transcribe"], want_title, [ep.job.inserts[i].model_dump() for i in need],
-                 _files_key(files), ep.show.ai.model_dump(), ep.job.notes)
+        fps = {i: ai_mod.insert_key(ep, i) for i in need}
+        cfg = [ep.show.ai.provider, ep.show.ai.model, ep.show.ai.style]
+        key = _h(VERSION["place"], self.keys["transcribe"], want_title, sorted(fps.values()), cfg,
+                 ep.job.notes if want_title else "", ai_mod.ai_ready(ep) if (want_title or need) else None)
         out = ep.work / "placed.json"
         if plan_only:
             return key, [out]
-        result = {"placements": {}, "screen_title": None, "by": None}
-        if want_title or need:
+        old = json.loads(out.read_text()) if out.is_file() else {}
+        ctx = _h(self.keys["transcribe"], cfg)
+        reuse = old.get("format") == PLACED_FORMAT and old.get("ctx") == ctx and "place" not in self.forcing
+        pool: dict[str, dict] = dict(old.get("pool") or {}) if reuse else {}
+        title_ctx = _h(ctx, ep.job.notes)
+        title = old.get("title") if reuse and old.get("title_ctx") == title_ctx else None
+        placements = {i: pool[fp] for i, fp in fps.items() if fp in pool}
+        todo = [i for i in need if i not in placements]
+        ask_title = want_title and not title
+        if placements or (want_title and title):
+            kept = [f"{len(placements)} cut-in picks"] if placements else []
+            self.log(f"   reusing {' and '.join(kept + (['the title'] if want_title and title else []))} "
+                     "from the last run")
+        if todo or ask_title:
             provider, why = ai_mod.provider_for(ep)
             if provider is None:
-                what = ([f"{len(need)} cut-ins without `at`"] if need else []) + (["no title"] if want_title else [])
+                what = ([f"{len(todo)} cut-ins without `at`"] if todo else []) + (["no title"] if ask_title else [])
                 self.log(f"   {' and '.join(what)}: AI unavailable ({why}); "
                          "cut-ins fall back to matching `about:` text, the title card shows the show name only")
             else:
+                media = self.load_json("media.json", Media)
+                sy = self.load_json("sync.json", Sync)
                 tr = Transcript.load(ep.work / "transcript.json")
-                res = ai_mod.prep(ep, tr, provider)
-                result = {"placements": {str(p.index): p.at for p in res.placements},
-                          "reasons": {str(p.index): p.reason for p in res.placements},
-                          "screen_title": res.screen_title, "by": f"{provider.name} ({provider.model})"}
-                if res.screen_title:
-                    self.log(f"   {provider.name} titled it: {res.screen_title!r}")
-                for p in res.placements:
-                    self.log(f"   {provider.name} placed cut-in {p.index} at {p.at:.1f}s: {p.reason[:90]}")
+                base = plan_mod.build_base(ep, media, sy, tr, render_mod.render_intro(ep, self._encode_cfg()))
+                t0 = time.time()
+                new_title, got = ai_mod.prep(ep, tr, provider, base, todo, ask_title, earlier=placements,
+                                             log=self.log)
+                by = f"{provider.name} ({provider.model})"
+                self.log(f"   asked {by} about {len(todo)} cut-ins{' and the title' if ask_title else ''} "
+                         f"in {time.time() - t0:.0f}s")
+                if ask_title and new_title:
+                    title = new_title
+                    self.log(f"   {provider.name} titled it: {title!r}")
+                for i in todo:
+                    if i not in got:
+                        self.log(f"   {provider.name} did not place cut-in {i}")
+                        continue
+                    e = {**got[i], "key": fps[i], "by": by}
+                    placements[i] = pool[fps[i]] = e
+                    where = f"S{e['sentence']}" + (f"-S{e['end_sentence']}" if e["end_sentence"] is not None else "")
+                    self.log(f"   {provider.name} put cut-in {i} at {where} ({e['mode']}, "
+                             f"{base.m2o_snap(e['m0']) / 60:.0f}:{base.m2o_snap(e['m0']) % 60:04.1f}): "
+                             f"{e['reason'][:90]}")
+        bys = sorted({e["by"] for e in placements.values()})
+        result = {"format": PLACED_FORMAT, "ctx": ctx, "by": ", ".join(bys) or None,
+                  "screen_title": title if want_title else None, "title": title,
+                  "title_ctx": title_ctx if title else None,
+                  "placements": {str(i): placements[i] for i in sorted(placements)}, "pool": pool}
         out.write_text(json.dumps(result, indent=1))
 
     def _encode_cfg(self) -> render_mod.EncodeCfg:
@@ -263,7 +358,7 @@ class Runner:
         sy = self.load_json("sync.json", Sync)
         tr = Transcript.load(ep.work / "transcript.json")
         prep = json.loads((ep.work / "placed.json").read_text())
-        placed = {int(k): v for k, v in (prep.get("placements") or {}).items()}
+        placed = ai_mod.to_placed(prep.get("placements"))
         intro = render_mod.render_intro(ep, self._encode_cfg())
         plan = plan_mod.build(ep, media, sy, tr, intro, placed, screen_title=prep.get("screen_title") or "")
         out.write_text(plan.model_dump_json(indent=1))
@@ -387,7 +482,8 @@ class Runner:
             raise JobError("no plan yet: run `vf job run <job> --until plan` first")
         plan = plan_mod.EditPlan.model_validate_json(plan_path.read_text())
         tr = Transcript.load(ep.work / "transcript.json")
-        key = _h("package", 3, plan_path.read_text(), (ep.work / "transcript.json").stat().st_size,
+        transcript = hashlib.sha1((ep.work / "transcript.json").read_bytes()).hexdigest()
+        key = _h("package", 4, plan_path.read_text(), transcript,
                  ep.show.ai.model_dump(), ep.job.links, ep.job.notes, ep.job.episode, ep.job.date,
                  _files_key([ep.show.root / "examples.yaml"]))
         cache, key_file = ep.work / "metadata.json", ep.work / "metadata.key"
@@ -415,6 +511,72 @@ class Runner:
                 key_file.write_text(f"{key}\n{source}")
         (ep.out / "youtube.md").write_text(ai_mod.youtube_md(ep, meta, source))
         return meta
+
+
+    # ---------------------------------------------------------------- placements
+
+    def placements(self) -> list[dict]:
+        """Where every cut-in ended up in the current plan: who placed it, and its screen and master time."""
+        ep = self.ep
+        plan = self.load_json("plan.json", plan_mod.EditPlan)
+        placed_path = ep.work / "placed.json"
+        picks = (json.loads(placed_path.read_text()).get("placements") or {}) if placed_path.is_file() else {}
+        spots = {k: o for o in plan.overlays if (k := plan_mod.insert_index(o.id)) is not None}
+        rows = []
+        for i, ins in enumerate(ep.job.inserts):
+            o, pick = spots.get(i), picks.get(str(i))
+            fixed = ins.at not in (None, "", "auto")
+            rows.append({
+                "index": i, "label": ai_mod._label(ins), "about": ins.about,
+                "source": "job.yaml" if fixed else (pick["by"] if isinstance(pick, dict) else
+                                                    "AI" if pick is not None else "about: text match"),
+                "mode": pick.get("mode") if isinstance(pick, dict) and not fixed else None,
+                "reason": pick.get("reason", "") if isinstance(pick, dict) and not fixed else "",
+                "out0": o.out0 if o else None, "out1": o.out1 if o else None,
+                "master": plan.o2m(o.out0) if o else None})
+        return rows
+
+    def pin(self, dry_run: bool = False) -> list[str]:
+        """Write the AI's picks into job.yaml as fixed `at:` times (and its on-screen title as `title:`), so
+        they survive a wiped work/ folder and nothing re-rolls them. Comments and layout are kept; the
+        old file goes to job.yaml.bak. Times are where the plan put each cut-in, on the master clock."""
+        import shutil
+
+        from ruamel.yaml import YAML
+        from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Q
+
+        ep = self.ep
+        path = ep.dir / "job.yaml"
+        y = YAML()
+        y.preserve_quotes = True
+        y.width = 4096
+        y.indent(mapping=2, sequence=4, offset=2)     # the job template's "  - file:" layout
+        data = y.load(path.read_text())
+        changes = []
+        placed_path = ep.work / "placed.json"
+        title = json.loads(placed_path.read_text()).get("screen_title") if placed_path.is_file() else None
+        if not ep.job.title.strip() and title:
+            data["title"] = Q(title)
+            changes.append(f"title: {title!r}")
+        for row in self.placements():
+            if row["source"] == "job.yaml" or row["master"] is None:
+                continue
+            m = row["master"]
+            at = f"{int(m // 60)}:{m % 60:05.2f}"
+            item = data["inserts"][row["index"]]
+            if "at" in item:
+                item["at"] = Q(at)
+            else:
+                keys = list(item.keys())
+                pos = next((keys.index(k) + 1 for k in ("file", "card") if k in keys), 0)
+                item.insert(pos, "at", Q(at))
+            changes.append(f"inserts[{row['index']}] ({row['label']}): at: {at!r} "
+                           f"(on screen at {row['out0'] // 60:.0f}:{row['out0'] % 60:04.1f})")
+        if changes and not dry_run:
+            shutil.copy(path, path.with_name("job.yaml.bak"))
+            with path.open("w") as f:
+                y.dump(data, f)
+        return changes
 
 
 def nice_self(nice: int) -> None:

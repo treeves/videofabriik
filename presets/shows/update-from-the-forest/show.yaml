@@ -67,7 +67,17 @@ fixes:
   "arbori digital": "Arbory Digital"
   "a e m": "AEM"
 
-ai: {provider: cursor, model: grok-4.7}   # key: CURSOR_API_KEY in the repo .env (gitignored); Cursor pool
+ai:
+  provider: cursor          # key: CURSOR_API_KEY in the repo .env (gitignored); bills the Cursor pool
+  model: grok-4.7
+  proofread: false          # true = the model fixes misheard names/terms in the transcript before captions
+  # what the show is and how its packaging reads; the prompts in ai.py are show-agnostic
+  style: |
+    A talking-head video podcast Tad records while mountain biking on the trail (face camera plus a
+    chest-mounted POV), about Adobe Experience Manager, the AEM community and events he runs.
+    Titles: front-load the searchable topic; a playful hook or a "(from a mountain bike)" aside is on brand.
+    Descriptions: a one-to-three-sentence lead, then "Discussing:" and a short bullet list of topics,
+    each provided link on the bullet it belongs to.
 
 output: {height: 1440, codec: h264, crf: 22, preset: veryfast}
 

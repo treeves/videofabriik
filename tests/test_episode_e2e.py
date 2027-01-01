@@ -119,7 +119,8 @@ def test_episode_end_to_end(episode):
 
 
 def test_episode_end_to_end_with_ai(episode, monkeypatch):
-    """No title and a cut-in with only `about:`: the (fake) model titles the episode and places the grab."""
+    """No title and a cut-in with only `about:`: the (fake) model titles the episode and names the sentence
+    the grab belongs to; the plan puts it there (clear of the title card)."""
     from test_episode import FakeGrok
 
     from videofabriik.episode import ai as ai_mod
@@ -135,7 +136,61 @@ def test_episode_end_to_end_with_ai(episode, monkeypatch):
     plan = json.loads((episode / "work" / "plan.json").read_text())
     title = next(o for o in plan["overlays"] if o["id"] == "title")
     assert title["lines"][-1] == "EP 1: EXPERIENCE WORKSPACE / ADAPTTO()"
+    placed = json.loads((episode / "work" / "placed.json").read_text())
+    assert placed["by"] == "grok (grok-4.7)" and placed["screen_title"] == "Experience Workspace / adaptTo()"
+    pick = placed["placements"]["0"]
+    assert pick["mode"] == "moment" and pick["sentence"] == 1        # the last sentence: after the long pause
     ins = next(o for o in plan["overlays"] if o["id"] == "ins0")
-    p = next(p for p in plan["pieces"] if p["m0"] <= 12.0 <= p["m1"])
-    assert abs(ins["out0"] - (p["out0"] + 12.0 - p["m0"])) < 0.05             # placed at master 12.0 s
-    assert json.loads((episode / "work" / "placed.json").read_text())["by"] == "grok (grok-4.7)"
+    p = next(p for p in plan["pieces"] if p["m0"] <= pick["m0"] <= p["m1"] + 1e-6)
+    assert abs(ins["out0"] - (p["out0"] + pick["m0"] - p["m0"])) < 0.05   # at that sentence's first word
+    assert "[S1 " in llm.calls[0]["text"] and "BUSY: title card" in llm.calls[0]["text"]
+
+
+def test_place_asks_only_about_new_cut_ins_and_pins(episode, monkeypatch):
+    """Pinning one grab, or adding one, must not re-roll the others; --pin writes the picks into job.yaml."""
+    from test_episode import FakeGrok
+
+    from videofabriik.episode import ai as ai_mod
+
+    data = yaml.safe_load((episode / "job.yaml").read_text())
+    data["inserts"] = [{"file": "grabs/photo.jpg", "about": "the photo", "duration": 1},
+                       {"card": {"lines": ["A Card"]}, "about": "a card", "duration": 1},
+                       {"file": "grabs/screen.mp4", "about": "the screen", "duration": 1}]
+    job_yaml = episode / "job.yaml"
+    job_yaml.write_text("# my notes stay\n" + yaml.safe_dump(data, sort_keys=False))
+    llm = FakeGrok(sentence=0)
+    monkeypatch.setattr(ai_mod, "provider_for", lambda ep: (llm, ""))
+    quiet = {"jobs": 1, "threads": 2, "echo": lambda m: None}
+    job_mod.Runner(episode, **quiet).run(until="plan")
+    assert llm.prep_calls() == 1
+    first = json.loads((episode / "work" / "placed.json").read_text())["placements"]
+
+    data["inserts"][0]["at"] = "00:03"                    # pin one by hand: the other two keep their picks
+    job_yaml.write_text(yaml.safe_dump(data, sort_keys=False))
+    job_mod.Runner(episode, **quiet).run(until="plan")
+    assert llm.prep_calls() == 1
+    again = json.loads((episode / "work" / "placed.json").read_text())["placements"]
+    assert again == {k: v for k, v in first.items() if k != "0"}
+
+    data["inserts"].insert(0, {"file": "grabs/screen.mp4", "about": "the screen, again", "duration": 1})
+    job_yaml.write_text(yaml.safe_dump(data, sort_keys=False))   # a new grab at the top: only it is asked about
+    job_mod.Runner(episode, **quiet).run(until="plan")
+    assert llm.prep_calls() == 2
+    assert "0: grabs/screen.mp4 — the screen, again" in llm.calls[-1]["text"]
+    assert "2: " not in llm.calls[-1]["text"].split("Already")[0]
+
+    job_yaml.write_text("# my notes stay\n" + job_yaml.read_text())
+    r = job_mod.Runner(episode, **quiet)
+    before = {row["index"]: row["out0"] for row in r.placements()}
+    text = job_yaml.read_text()
+    assert len(r.pin(dry_run=True)) == 3 and job_yaml.read_text() == text      # dry run writes nothing
+    changes = r.pin()
+    assert len(changes) == 3 and (episode / "job.yaml.bak").is_file()
+    text = job_yaml.read_text()
+    assert text.startswith("# my notes stay") and text.count("at: ") == 4
+    r2 = job_mod.Runner(episode, **quiet)
+    r2.run(until="plan")
+    assert llm.prep_calls() == 2                          # everything pinned: nothing to ask
+    after = {row["index"]: row["out0"] for row in r2.placements()}
+    assert all(abs(after[i] - before[i]) < 0.02 for i in before)
+    assert all(row["source"] == "job.yaml" for row in r2.placements())
