@@ -80,7 +80,8 @@ recordings) with file names, notes and the images themselves.
 screen_title: only when the request asks for one. It is the line under the show name on the title
 card, e.g. "Global Developer Collective" or "Managed CDN / Redirects / AEM 6.6": the episode's two to
 four main topics in the order discussed, joined by " / ", named the way the speaker names them,
-under 60 characters, no episode number. Otherwise null.
+under 60 characters, no episode number. When they do not fit, name fewer topics or use the short
+form the speaker uses; never clip a name to its last word. Otherwise null.
 
 placements: one per listed cut-in, by sentence number. The edit turns your pick into screen time and
 moves the cut-in off anything already on screen (lines marked BUSY), so choose by content, not by
